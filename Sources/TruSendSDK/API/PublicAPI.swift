@@ -31,6 +31,14 @@ extension Error {
     }
 }
 
+/// Where a consent decision came from (native client spec, section 3).
+enum ConsentSource: String, Sendable {
+    /// The app called `TruSend.setConsent`.
+    case hostAPI = "HOST_API"
+    /// The visitor answered the SDK's own banner.
+    case banner = "WIDGET_BANNER"
+}
+
 /// The backend's public REST: `SdkPublicHttpController` in the server contract.
 struct PublicAPI: Sendable {
     static let production = URL(string: "https://api.trusend.ai")!
@@ -65,9 +73,7 @@ struct PublicAPI: Sendable {
     /// `GET /public/sdk/config`, always with `sdkVersion`: by it the server may refuse this client (native client
     /// spec, section 10). An unknown `appId` comes back as 200 with `success: false`.
     func config(appID: String) async throws -> OrgConfig {
-        var url = URLComponents(url: baseURL.appendingPathComponent("/public/sdk/config"), resolvingAgainstBaseURL: false)!
-        url.queryItems = [URLQueryItem(name: "appId", value: appID), URLQueryItem(name: "sdkVersion", value: SDKVersion.current)]
-        let response = try await send(URLRequest(url: url.url!))
+        let response = try await get("/public/sdk/config", [URLQueryItem(name: "appId", value: appID), URLQueryItem(name: "sdkVersion", value: SDKVersion.current)])
         // The `client` key is checked before parsing `config`: a refusal has no `config`.
         if let client = response["client"] as? [String: Any], client["supported"] as? Bool == false {
             throw APIError.unsupported(reason: client["reason"] as? String ?? "")
@@ -81,9 +87,7 @@ struct PublicAPI: Sendable {
     /// `GET /public/knowledge/article`: a published article by `slug` (see the server contract). No token needed.
     /// `format` is `MARKDOWN`, `HTML` or `SLATE_JSON`.
     func article(appID: String, slug: String) async throws -> (title: String, content: String, format: String) {
-        var url = URLComponents(url: baseURL.appendingPathComponent("/public/knowledge/article"), resolvingAgainstBaseURL: false)!
-        url.queryItems = [URLQueryItem(name: "appId", value: appID), URLQueryItem(name: "articleSlug", value: slug)]
-        let response = try await send(URLRequest(url: url.url!))
+        let response = try await get("/public/knowledge/article", [URLQueryItem(name: "appId", value: appID), URLQueryItem(name: "articleSlug", value: slug)])
         guard response["success"] as? Bool != false, let article = response["article"] as? [String: Any],
               let title = article["title"] as? String, let content = article["content"] as? String else {
             throw APIError.refused(status: 200, reason: nil, message: response["message"] as? String)
@@ -99,9 +103,7 @@ struct PublicAPI: Sendable {
     /// `GET /public/sdk/triggers`: active triggers and `globalRules`. No `locale`: the app has nowhere to show trigger
     /// questions (`questions`). An unknown `appId` comes back as 200 with `success: false`.
     func triggers(appID: String) async throws -> TriggersResponse {
-        var url = URLComponents(url: baseURL.appendingPathComponent("/public/sdk/triggers"), resolvingAgainstBaseURL: false)!
-        url.queryItems = [URLQueryItem(name: "appId", value: appID)]
-        let response = try await send(URLRequest(url: url.url!))
+        let response = try await get("/public/sdk/triggers", [URLQueryItem(name: "appId", value: appID)])
         guard response["success"] as? Bool == true else {
             throw APIError.refused(status: 200, reason: nil, message: response["message"] as? String)
         }
@@ -118,10 +120,10 @@ struct PublicAPI: Sendable {
 
     /// `POST /public/sdk/consent`: records the decision in the evidence log. Response ignored, no retry
     /// (see the server contract): a lost record does not affect storing `visitorId`.
-    func recordConsent(appID: String, visitorID: UUID?, decision: String, consent: OrgConfig.Consent, at date: Date) async {
+    func recordConsent(appID: String, visitorID: UUID?, decision: String, source: ConsentSource, consent: OrgConfig.Consent, at date: Date) async {
         let body: [String: Any] = [
             "appId": appID, "visitorId": visitorID.map { $0.uuidString.lowercased() } ?? NSNull(),
-            "decision": decision, "source": "HOST_API", "consentTextHash": OrgConfig.Consent.hash(consent.text),
+            "decision": decision, "source": source.rawValue, "consentTextHash": OrgConfig.Consent.hash(consent.text),
             "privacyPolicyUrl": consent.privacyPolicyURL, "timestamp": ISO8601DateFormatter().string(from: date),
         ]
         _ = try? await post("/public/sdk/consent", body)
@@ -154,6 +156,14 @@ struct PublicAPI: Sendable {
     private func token(from response: [String: Any]) throws -> String {
         guard let token = response["token"] as? String, !token.isEmpty else { throw APIError.unavailable("no token in the response") }
         return token
+    }
+
+    func get(_ path: String, _ query: [URLQueryItem]) async throws -> [String: Any] {
+        var url = URLComponents(url: baseURL.appendingPathComponent(path), resolvingAgainstBaseURL: false)!
+        url.queryItems = query
+        // `URLComponents` leaves `+` as is, and the server reads it as a space: "C++" would arrive as "C  ".
+        url.percentEncodedQuery = url.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        return try await send(URLRequest(url: url.url!))
     }
 
     func post(_ path: String, _ body: [String: Any], bearer: String? = nil, origin: Bool = true) async throws -> [String: Any] {
@@ -209,11 +219,11 @@ struct OrgConfig: Equatable, Sendable {
     /// `ANONYMOUS` or `AUTHENTICATED`. A string: an unknown value does not break parsing.
     let authMode: String
     let consent: Consent
-    /// The whole `config` object.
+    /// The whole `config` object. Sorted keys: the same settings loaded again compare equal.
     let json: Data
 
     init?(_ value: Any?) {
-        guard let config = value as? [String: Any], let json = try? JSONSerialization.data(withJSONObject: config) else { return nil }
+        guard let config = value as? [String: Any], let json = try? JSONSerialization.data(withJSONObject: config, options: .sortedKeys) else { return nil }
         let consent = config["consent"] as? [String: Any]
         authMode = (config["install"] as? [String: Any])?["authMode"] as? String ?? ""
         self.consent = Consent(

@@ -33,8 +33,8 @@ final class PushDevice {
     private let environment: String
     /// APNs token in hex. A property of the device, not the visitor: survives a visitor change. Before the first
     /// `setPushToken` of a launch — the one the server already knows: otherwise registration after SETUP would erase
-    /// it.
-    private var token: String?
+    /// it. Lazy for a launch before the first unlock, when that one cannot be read yet.
+    private lazy var token: String? = registered.flatMap { $0.isEmpty ? nil : $0 }
     /// Grows on visitor change: a response to the previous session's request does not touch the state.
     private(set) var epoch = 0
     /// From a visitor change until the previous person's sockets are closed: nothing is registered meanwhile, or a
@@ -48,10 +48,12 @@ final class PushDevice {
     ) {
         (self.appID, self.api, self.secrets, self.preferences, self.log) = (appID, api, secrets, preferences, log)
         (self.bundleID, self.locale, self.environment) = (bundleID, locale, environment)
+        // Before the first unlock neither store can be read: the next launch decides.
+        guard !secrets.isLocked else { return }
         // The Keychain survived app deletion: that installation belongs to the previous install. It is removed on the
         // server and this install starts its own, so the identifier does not outlive the app.
         if preferences.string(for: Key.installed) == nil, secrets.string(for: Key.installationID) != nil { visitorLeft() }
-        token = registered.flatMap { $0.isEmpty ? nil : $0 }
+        _ = token
     }
 
     /// Installation UUID, made on first use. Never goes into URLs, the log or responses.
@@ -102,7 +104,8 @@ final class PushDevice {
     /// the binding is needed even before notification permission. `visitor` is the `epoch` the connection was
     /// opened under, when the caller knows it: a connection of the previous person registers nothing.
     func register(on connection: RSocketConnection, visitor: Int? = nil) async {
-        guard !bundleID.isEmpty, !held, visitor ?? epoch == epoch else { return }
+        // A locked device cannot tell its installation yet: a new one would stay on the server unknown to anybody.
+        guard !bundleID.isEmpty, !held, !secrets.isLocked, visitor ?? epoch == epoch else { return }
         let (started, sent) = (epoch, token)
         var body: [String: Any] = [
             "installationId": installationID, "platform": "IOS", "bundleId": String(bundleID.prefix(255)),

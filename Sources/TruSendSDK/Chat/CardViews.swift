@@ -42,6 +42,8 @@ final class FormFieldsView: UIStackView, UITextFieldDelegate, UITextViewDelegate
     }
 
     private unowned let screen: ChatViewController
+    /// The same screen for the end of editing, which may come while the screen is already being torn down.
+    private weak var editingScreen: ChatViewController?
     private let key: String
     private let pill: Bool
     /// Fields with a keyboard, in order: "Next" moves to the following one.
@@ -58,6 +60,7 @@ final class FormFieldsView: UIStackView, UITextFieldDelegate, UITextViewDelegate
         self.key = key
         self.pill = pill
         super.init(frame: .zero)
+        editingScreen = screen
         axis = .vertical
         spacing = pill ? 8 : 12
         let state = screen.forms[key] ?? FormState()
@@ -260,6 +263,7 @@ final class FormFieldsView: UIStackView, UITextFieldDelegate, UITextViewDelegate
 
     /// A focused field darkens to the text color, like the composer; focus does not repaint the red error outline.
     private func ring(_ input: UIView, _ on: Bool) {
+        if on { editingScreen?.editedField = input } else if editingScreen?.editedField === input { editingScreen?.editedField = nil }
         var host = input.superview
         while let view = host, !(view is Surface) { host = view.superview }
         guard let box = host as? Surface, !marks.values.contains(where: { $0.box === box }) else { return }

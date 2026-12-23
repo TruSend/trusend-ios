@@ -11,25 +11,33 @@ final class ConversationListViewController: HomeScreen {
     private var stuck = false
     private var failed = false
 
+    private let bar = UI.stack(.vertical, [])
+
     override var bottomBar: UIView? {
+        bar.isLayoutMarginsRelativeArrangement = true
+        bar.layoutMargins = UIEdgeInsets(top: 8, left: 16, bottom: 8, right: 16)
+        fillBar()
+        return bar
+    }
+
+    private func fillBar() {
         let button = UI.button(strings("chatList.newConversation"), filled: true, theme: theme, icon: "square.and.pencil") { [unowned self] in
             openChat(inbox.isSynced ? (inbox.rows.isEmpty ? .first : .new(UUID())) : nil)
         }
         button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
-        let bar = UI.stack(.vertical, [button])
-        bar.isLayoutMarginsRelativeArrangement = true
-        bar.layoutMargins = UIEdgeInsets(top: 8, left: 16, bottom: 8, right: 16)
-        return bar
+        bar.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        bar.addArrangedSubview(button)
     }
 
     override func viewDidLoad() {
         super.viewDidLoad()
         title = strings("home.conversations.title")
         let pull = UIRefreshControl()
-        pull.addAction(UIAction { [unowned self, unowned pull] _ in
-            Task {
+        // The screen may be closed before the refresh ends.
+        pull.addAction(UIAction { [core, weak pull] _ in
+            Task { [weak pull] in
                 await core.refreshConversations()
-                pull.endRefreshing()
+                pull?.endRefreshing()
             }
         }, for: .valueChanged)
         scroll.refreshControl = pull
@@ -44,6 +52,13 @@ final class ConversationListViewController: HomeScreen {
     override func forgetVisitor() {
         inbox = SyncEngine.Inbox()
         if isViewLoaded { render() }
+    }
+
+    override func languageChanged() {
+        super.languageChanged()
+        title = strings("home.conversations.title")
+        fillBar()
+        shown = nil
     }
 
     override func refresh() {

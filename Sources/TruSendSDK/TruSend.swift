@@ -10,7 +10,8 @@ import UserNotifications
 @MainActor
 public enum TruSend {
     public struct Options: Sendable {
-        /// Chat interface language, a BCP 47 tag. `nil` uses the device language.
+        /// Chat interface language, a BCP 47 tag. `nil` follows the language settings of the
+        /// Portal: the device languages, unless a fixed one is chosen there.
         public var locale: String?
         public var theme: Theme
 
@@ -38,7 +39,12 @@ public enum TruSend {
     static let log = Log()
     static var core: Core?
 
-    /// Call once at app launch. Makes no network requests until the chat is opened.
+    /// Call once at app launch. For a visitor who has not had a conversation on this device it makes no network
+    /// requests until the chat is opened. When there already was a conversation and the visitor is known, launch,
+    /// `identify` and return to the foreground (at most once every 5 minutes) update `unreadCount`: the SDK requests
+    /// the organization config and a token (this calls your `identify` closure), opens a connection, asks for the
+    /// unread count, registers the device for push and closes the connection. If the removal of the push installation
+    /// did not reach the server at `logout`, it is also sent again at launch.
     public static func configure(appId: String, options: Options = .init()) {
         guard core?.appID != appId else { return }
         core?.shutdown()
@@ -160,7 +166,7 @@ public enum TruSend {
         guard let core = configured("present") else { return }
         Task { @MainActor in
             guard await core.chatAllowed() else {
-                return log(.error, "present: chat not opened, the server refused this client (\(core.clientRefusal ?? ""))")
+                return log(.error, "present: chat not opened, the server refused this client (\(core.clientRefusal.loggedCode))")
             }
             let navigation = UINavigationController(rootViewController: HomeViewController(core))
             navigation.modalPresentationStyle = .pageSheet
@@ -176,7 +182,7 @@ public enum TruSend {
         guard let payload = PushPayload(userInfo), let core = configured("handlePushTap"), let chatID = core.pushTapped(payload) else { return }
         Task { @MainActor in
             guard await core.chatAllowed() else {
-                return log(.error, "handlePushTap: chat not opened, the server refused this client (\(core.clientRefusal ?? ""))")
+                return log(.error, "handlePushTap: chat not opened, the server refused this client (\(core.clientRefusal.loggedCode))")
             }
             var top = viewController
             while let presented = top.presentedViewController { top = presented }

@@ -49,6 +49,8 @@ final class Core {
     /// Grows only in the first step of a visitor change: what the next person types before the engine is emptied
     /// stays theirs.
     private(set) var inputEpoch = 0
+    /// `visitorId` this visitor's article ratings go with, set by the first of them; see `feedbackVisitor`.
+    var ratingVisitor: UUID?
     /// Posted in the same step as a visitor change and again once the engine is emptied. Screens listen for their
     /// whole life, hidden ones too.
     static let visitorChanged = Notification.Name("ai.trusend.sdk.visitorChanged")
@@ -85,6 +87,7 @@ final class Core {
         device = PushDevice(
             appID: appID, api: api, secrets: auth.secrets, preferences: auth.preferences, log: log, bundleID: bundleID,
             locale: options.locale ?? Locale.preferredLanguages.first, environment: environment)
+        unread = auth.secrets.isLocked
         hadConversation = auth.preferences.string(for: Self.hadConversationKey) != nil
         translation = TranslationState(stored: auth.preferences.string(for: Self.translationKey))
         verdicts = AnswerVerdicts(stored: auth.preferences.string(for: Self.verdictsKey))
@@ -141,7 +144,10 @@ final class Core {
         visibleChats += 1
         // Chat opened during reconciliation: it is cancelled, the open chat will supply the numbers.
         cancelReconciliation()
-        if config == nil { loadConfig() }
+        // `online`, `onlineAgents`, `aiAgent` and `availability` are read again at every opening of the chat. A push
+        // inside the SDK is not an opening: the next screen appears before the previous one disappears, so the count
+        // does not reach zero.
+        if config == nil || (visibleChats == 1 && !configIsFresh) { loadConfig() }
         triggers.load()
         syncConnection()
         watchCart()
@@ -284,15 +290,19 @@ final class Core {
     /// Responses to the previous visitor's requests are dropped after this: device registration, counter
     /// reconciliation.
     private func forgetVisitorInput() {
-        (drafts, answeredForms) = ([:], [])
+        forgettingVisitor += 1
+        device.visitorChanged()
+        dropVisitorInput()
+    }
+
+    private func dropVisitorInput() {
+        (drafts, answeredForms, ratingVisitor) = ([:], [], nil)
         Self.purgeVisitorFiles()
         // Translations are the previous visitor's texts. The "translate or not" answer stays: it is a device setting.
-        translation.texts = [:]
+        translation.forgetTexts()
         visitorEpoch += 1
         inputEpoch += 1
-        device.visitorChanged()
         cancelReconciliation()
-        forgettingVisitor += 1
         // An open screen forgets the previous visitor in the same step, not on the next event from the socket.
         NotificationCenter.default.post(name: Self.visitorChanged, object: self)
         changed()
@@ -346,6 +356,7 @@ final class Core {
         enqueue { [weak self, supervisor, engine, auth] in
             // A reconciliation queued before the switch may have started since: it is the previous visitor's.
             await self?.cancelReconciliation()
+            await self?.readStored()
             // The anonymous socket is closed before the switch: a message sent during the merge would stay with the
             // anonymous.
             await supervisor.close()
@@ -363,6 +374,11 @@ final class Core {
 
     func logout() {
         forgetVisitorInput()
+        // Nothing of the previous visitor is read after the unlock.
+        if unread {
+            unread = false
+            enqueue { [weak self] in await self?.persistVerdicts() }
+        }
         verdicts = AnswerVerdicts() // ratings are a trace of the previous visitor; they stay on `identify`: keyed by chat
         // What outlives the process goes in the same step, not when the queue gets to it: an app killed right after
         // logout must not come back as the previous person.
@@ -372,8 +388,9 @@ final class Core {
             await self?.cancelReconciliation()
             await supervisor.close()
             await engine.reset()
-            await self?.engineForgot()
+            // Before `engineForgot`: while `forgettingVisitor` is above zero, `auth` may still name the previous visitor.
             await auth.logout()
+            await self?.engineForgot()
             // The previous visitor's installation is removed on the server; the next socket registers a new one.
             await self?.device.flushUnbind()
             await self?.forgetReconciliation(conversation: true)
@@ -389,18 +406,31 @@ final class Core {
         enqueue { [engine] in await engine.setAppContext(context) }
     }
 
-    func setConsent(_ granted: Bool) {
-        enqueue { [weak self, auth, api, appID] in
+    func setConsent(_ granted: Bool, source: ConsentSource = .hostAPI) {
+        let date = now()
+        enqueue { [weak self, auth] in
             let before = await auth.consent
             await auth.setConsent(granted)
+            // Whose decision it is gets fixed here: the record goes out later, maybe after a visitor change.
+            let visitor = await auth.visitorID
             await self?.consentChanged(granted)
-            // A record in the evidence log only if the organization has the consent banner enabled.
-            guard let consent = await self?.loadedConfig()?.consent, consent.enabled else { return }
-            await api.recordConsent(
-                appID: appID, visitorID: await auth.visitorID,
-                decision: granted ? "GRANTED" : before ? "REVOKED" : "DENIED", consent: consent, at: Date())
+            await self?.recordConsent(granted ? "GRANTED" : before ? "REVOKED" : "DENIED", of: visitor, source: source, at: date)
         }
         log(.info, "setConsent: \(granted)")
+    }
+
+    private(set) var consentRecord: Task<Void, Never>?
+
+    /// Outside the command queue: on a hung network neither sending nor `logout` waits for the record. Each record
+    /// waits for the previous one, so the server gets the decisions in order.
+    private func recordConsent(_ decision: String, of visitor: UUID?, source: ConsentSource, at date: Date) {
+        let previous = consentRecord
+        consentRecord = Task {
+            await previous?.value
+            // A record in the evidence log only if the organization has the consent banner enabled.
+            guard let consent = await loadedConfig()?.consent, consent.enabled else { return }
+            await api.recordConsent(appID: appID, visitorID: visitor, decision: decision, source: source, consent: consent, at: date)
+        }
     }
 
     // MARK: Communication with the app
@@ -415,6 +445,7 @@ final class Core {
     /// The record of trigger impressions and the "had a conversation" flag follow consent; with it, triggers are
     /// requested right away while the chat is open.
     private func consentChanged(_ granted: Bool) async {
+        await readStored()
         if !granted { UserDefaults.standard.removeObject(forKey: Self.soundKey) }
         triggers.consentChanged()
         if visibleChats > 0 { triggers.load() }
@@ -436,6 +467,7 @@ final class Core {
     }
 
     private func persistVerdicts() async {
+        guard !unread else { return }
         let consent = await auth.consent
         auth.preferences.set(consent ? verdicts.stored : nil, for: Self.verdictsKey)
     }
@@ -452,6 +484,7 @@ final class Core {
     }
 
     private func persistTranslation() async {
+        guard !unread else { return }
         let consent = await auth.consent
         auth.preferences.set(consent ? translation.stored : nil, for: Self.translationKey)
     }
@@ -462,7 +495,33 @@ final class Core {
         syncConnection()
         guard foreground else { return }
         Task { [device] in await device.flushUnbind() }
-        enqueue { [weak self] in await self?.reconcileIfDue() }
+        enqueue { [weak self] in
+            await self?.readStored()
+            await self?.reconcileIfDue()
+        }
+    }
+
+    /// Launched before the first unlock: what `init` reads from `preferences` was not readable. Until it is read,
+    /// nothing is written over it.
+    private var unread: Bool
+
+    private func readStored() async {
+        guard unread, !auth.secrets.isLocked else { return }
+        let consent = await auth.consent
+        // `logout` came during the wait: the values are the previous visitor's.
+        guard unread else { return }
+        unread = false
+        if consent {
+            hadConversation = hadConversation || auth.preferences.string(for: Self.hadConversationKey) != nil
+            translation = TranslationState(stored: auth.preferences.string(for: Self.translationKey))
+            verdicts = AnswerVerdicts(stored: auth.preferences.string(for: Self.verdictsKey))
+        } else {
+            // Consent was withdrawn before the unlock: the values are erased now.
+            await persistReconciliation()
+            await persistTranslation()
+            await persistVerdicts()
+        }
+        triggers.readStored()
     }
 
     /// The connection lives only while the chat is on screen and the app is not in the background.
@@ -499,6 +558,12 @@ final class Core {
     }
 
     private func handle(_ change: SyncEngine.Change) async {
+        // Another person's token without `identify`: the same steps, except for the socket and the push installation,
+        // which are the new person's already. In the middle of a switch those steps are under way.
+        if change == .visitor, forgettingVisitor == 0 {
+            dropVisitorInput()
+            triggers.visitorChanged(forget: false)
+        }
         if case .ephemeral(let event) = change { NotificationCenter.default.post(name: Self.ephemeral, object: self, userInfo: ["event": event]) }
         if change == .chats {
             // Only an open chat sets the flag: reconciliation has its own response, and the list in memory may be
@@ -579,6 +644,7 @@ final class Core {
     }
 
     private func persistReconciliation() async {
+        guard !unread else { return }
         let consent = await auth.consent
         auth.preferences.set(consent && hadConversation ? "1" : nil, for: Self.hadConversationKey)
     }
@@ -654,8 +720,11 @@ final class Core {
     // MARK: Config
 
     private var configRequest: Task<Void, Never>?
+    private var configLoadedAt: Date?
+    /// Loaded a moment ago: `present` waits for the config and the screen appears right after, one request is enough.
+    private var configIsFresh: Bool { configLoadedAt.map { (0..<5).contains(now().timeIntervalSince($0)) } ?? false }
     /// The server refused this client the chat: the reason from the config response. Holds until a new config request
-    /// returns settings.
+    /// returns settings. `config` stays: a chat that is already open is not closed and keeps its look.
     private(set) var clientRefusal: String?
 
     private func loadConfig() {
@@ -663,7 +732,7 @@ final class Core {
         configRequest = Task {
             do {
                 config = try await api.config(appID: appID)
-                clientRefusal = nil
+                (clientRefusal, configLoadedAt) = (nil, now())
             } catch APIError.unsupported(let reason) {
                 clientRefusal = reason
                 log(.error, "chat is disabled for this client by the server, reason: \(Optional(reason).loggedCode)")
@@ -683,17 +752,24 @@ final class Core {
     }
 
     /// Whether the chat can be opened. Only the config response knows of a refusal: the first presentation in a launch
-    /// waits for it, but no longer than `patience` — with no network or a slow one the chat opens as before.
+    /// waits for it, but no longer than `patience` — with no network or a slow one the chat opens as before. After a
+    /// refusal every presentation asks again.
     func chatAllowed(patience: TimeInterval = 2) async -> Bool {
-        if config == nil {
+        if config == nil || clientRefusal != nil {
             loadConfig()
-            let request = configRequest
-            await withTaskGroup(of: Void.self) { group in
-                group.addTask { await request?.value }
-                group.addTask { try? await Task.sleep(nanoseconds: UInt64(patience * 1_000_000_000)) }
-                await group.next()
-                group.cancelAll()
+            // Not a task group: it waits for all its children, and awaiting the request does not end on cancellation.
+            // The request itself goes on after the time is up.
+            let (first, signal) = AsyncStream.makeStream(of: Void.self)
+            Task { [configRequest] in
+                await configRequest?.value
+                signal.finish()
             }
+            let timer = Task {
+                try? await Task.sleep(nanoseconds: patience.nanoseconds)
+                signal.finish()
+            }
+            for await _ in first {}
+            timer.cancel()
         }
         return clientRefusal == nil
     }

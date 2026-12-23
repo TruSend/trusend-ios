@@ -130,24 +130,21 @@ extension ChatViewController {
 
     func openMedia(_ ids: [Int64], at index: Int) {
         Task { [epoch = core.visitorEpoch] in
-            var files: [URL] = []
-            var start = 0
-            for (position, id) in ids.enumerated() {
-                guard let file = await media.localFile(id) else { continue }
-                if position == index { start = files.count }
-                files.append(file)
-            }
+            // The tapped file first: without it there is nothing to open, whatever the rest of the album gives.
+            let tapped = await media.localFile(ids[index])
             // The visitor changed during the download: the previous person's file is not shown.
             guard epoch == core.visitorEpoch else { return }
-            guard !files.isEmpty, presentedViewController == nil else {
-                if files.isEmpty { composerNotice = strings("message.downloadFailed") }
-                return
+            guard let tapped else { return composerNotice = strings("message.downloadFailed") }
+            var files: [URL] = []
+            for (position, id) in ids.enumerated() {
+                if position == index { files.append(tapped) } else if let file = await media.localFile(id) { files.append(file) }
             }
+            guard epoch == core.visitorEpoch, presentedViewController == nil else { return }
             // The system preview renders what it is given. Only the types a visitor could send themselves get it; a
             // file the server names otherwise (HTML, SVG, a web archive) is offered for saving or another app.
             let shown = files.filter { UploadRules.previewable.contains($0.pathExtension.lowercased()) }
-            guard let at = shown.firstIndex(of: files[start]) else {
-                let share = UIActivityViewController(activityItems: [files[start]], applicationActivities: nil)
+            guard let at = shown.firstIndex(of: tapped) else {
+                let share = UIActivityViewController(activityItems: [tapped], applicationActivities: nil)
                 share.popoverPresentationController?.sourceView = view
                 share.popoverPresentationController?.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 0, height: 0)
                 return show(share)
@@ -463,8 +460,8 @@ extension ChatViewController {
 
     func submitRatingComment(_ discussion: Int64) {
         let key = "rating:\(discussion)"
-        // The server accepts up to 2000 characters; longer is refused and the comment is lost.
-        let comment = String((forms[key]?.values["comment"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).prefix(2000))
+        // The server accepts up to 2000 UTF-16 units; longer is refused and the comment is lost.
+        let comment = (forms[key]?.values["comment"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).prefix(utf16: 2000)
         guard !comment.isEmpty else { return updateForm(key) { $0.isDone = true } }
         updateForm(key) { ($0.note, $0.isBusy) = (nil, true) }
         Task {
@@ -476,7 +473,7 @@ extension ChatViewController {
     // MARK: Consent
 
     func decideConsent(_ granted: Bool) {
-        core.setConsent(granted)
+        core.setConsent(granted, source: .banner)
         (consentAsked, consentDeclined) = (true, !granted)
         refreshChrome()
     }
@@ -495,8 +492,8 @@ extension ChatViewController {
         guard core.translation.available else { return }
         let incoming = feed.messages.filter { !$0.isOwn && !$0.text.isEmpty }
         if core.translation.isOn {
-            let fresh = incoming.filter { core.translation.texts[$0.id] == nil && !translating.contains($0.id) }
-            if !fresh.isEmpty { translate(fresh) }
+            let batch = core.translation.batch(incoming.filter { !translating.contains($0.id) }.map { ($0.id, $0.text) })
+            if !batch.isEmpty { translate(batch) }
             return
         }
         guard !core.translation.asked, !offersTranslation,
@@ -519,29 +516,21 @@ extension ChatViewController {
         refreshChrome()
     }
 
-    private func translate(_ messages: [ChatMessage]) {
-        // Request limit: 50 messages and 10 000 characters.
-        var batch: [String: String] = [:]
-        var size = 0
-        for message in messages.suffix(50) where size + message.text.count <= 10_000 {
-            batch["\(message.id)"] = message.text
-            size += message.text.count
-        }
-        guard !batch.isEmpty else { return }
-        translating.formUnion(batch.keys.compactMap { Int64($0) })
+    private func translate(_ batch: [Int64: String]) {
+        translating.formUnion(batch.keys)
         // While the core waits out a `429`, messages stay in `translating`: not requested twice, nothing on screen.
         translations.append(Task {
-            defer { translating.subtract(batch.keys.compactMap { Int64($0) }) }
+            defer { translating.subtract(batch.keys) }
             let translated: [String: String]
             do {
-                translated = try await core.translate(batch, to: strings.language, chatID: chatID)
+                translated = try await core.translate(Dictionary(uniqueKeysWithValues: batch.map { ("\($0)", $1) }), to: strings.language, chatID: chatID)
             } catch {
                 // Network, 5xx, closed screen, visitor change: translation stays, we ask again with the next
                 // feed update. A server refusal is already recorded by the core: no offer, no menu item.
                 if !core.translation.available { render() }
                 return
             }
-            for (id, text) in translated { if let id = Int64(id) { core.translation.texts[id] = text } }
+            core.translation.receive(translated, for: batch)
             render()
             refreshChrome()
         })

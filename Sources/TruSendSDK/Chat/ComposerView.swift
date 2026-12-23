@@ -28,11 +28,12 @@ final class ComposerView: UIView, UITextViewDelegate {
     var onRemoveAttachment: ((UUID) -> Void)?
     var onPaste: (([NSItemProvider]) -> Void)?
 
-    private let strings: L10n
+    private var strings: L10n
     private let notice = UILabel()
     private let replyBar = UIStackView()
     private let replyTitle = UILabel()
     private let replyText = UILabel()
+    private let cancelReply = TouchButton(type: .system)
     private let chips = UIStackView()
     private let chipScroll = UIScrollView()
     private let field = PastingTextView()
@@ -51,6 +52,7 @@ final class ComposerView: UIView, UITextViewDelegate {
         self.theme = theme
         super.init(frame: .zero)
         build()
+        setStrings(strings)
         apply(theme)
     }
 
@@ -68,6 +70,18 @@ final class ComposerView: UIView, UITextViewDelegate {
     var attachmentsEnabled = true { didSet { attach.isHidden = !attachmentsEnabled } }
 
     func setAttachMenu(_ menu: UIMenu) { attach.menu = menu }
+
+    /// The interface language: at creation and when the Portal settings change it. The attachment chips are made anew
+    /// by `setAttachments`.
+    /// ponytail: a reply strip already open keeps its title until that reply ends.
+    func setStrings(_ strings: L10n) {
+        self.strings = strings
+        cancelReply.accessibilityLabel = strings("reply.cancel")
+        field.accessibilityLabel = strings("chat.input.placeholder")
+        placeholder.text = strings("chat.input.placeholder")
+        attach.accessibilityLabel = strings("aria.attach_file")
+        send.accessibilityLabel = strings("aria.send_message")
+    }
 
     func setPlaceholder(_ text: String) { placeholder.text = text }
 
@@ -136,13 +150,11 @@ final class ComposerView: UIView, UITextViewDelegate {
         }
         let replyLabels = UIStackView(arrangedSubviews: [replyTitle, replyText])
         replyLabels.axis = .vertical
-        let cancel = TouchButton(type: .system)
-        cancel.setImage(UIImage(systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .medium)), for: .normal)
-        cancel.tintColor = DS.mutedInk
-        cancel.accessibilityLabel = strings("reply.cancel")
-        cancel.addAction(UIAction { [weak self] _ in self?.onCancelReply?() }, for: .touchUpInside)
-        cancel.widthAnchor.constraint(equalToConstant: 28).isActive = true
-        [UI.icon("arrowshape.turn.up.left"), replyLabels, cancel].forEach(replyBar.addArrangedSubview)
+        cancelReply.setImage(UIImage(systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .medium)), for: .normal)
+        cancelReply.tintColor = DS.mutedInk
+        cancelReply.addAction(UIAction { [weak self] _ in self?.onCancelReply?() }, for: .touchUpInside)
+        cancelReply.widthAnchor.constraint(equalToConstant: 28).isActive = true
+        [UI.icon("arrowshape.turn.up.left"), replyLabels, cancelReply].forEach(replyBar.addArrangedSubview)
         replyBar.spacing = 8
         replyBar.alignment = .center
         replyBar.isLayoutMarginsRelativeArrangement = true
@@ -173,11 +185,9 @@ final class ComposerView: UIView, UITextViewDelegate {
         field.isScrollEnabled = false
         field.textContainerInset = UIEdgeInsets(top: 9, left: 9, bottom: 9, right: 0)
         field.onPaste = { [weak self] in self?.onPaste?($0) }
-        field.accessibilityLabel = strings("chat.input.placeholder")
         placeholder.font = field.font
         placeholder.adjustsFontForContentSizeCategory = true
         placeholder.textColor = DS.mutedInk
-        placeholder.text = strings("chat.input.placeholder")
         placeholder.isAccessibilityElement = false
         placeholder.translatesAutoresizingMaskIntoConstraints = false
         let input = UIView()
@@ -200,11 +210,9 @@ final class ComposerView: UIView, UITextViewDelegate {
         attach.tintColor = DS.ink
         attach.backgroundColor = DS.muted
         attach.layer.cornerRadius = Self.minHeight / 2
-        attach.accessibilityLabel = strings("aria.attach_file")
         attach.showsMenuAsPrimaryAction = true
         send.setImage(UIImage(systemName: "arrow.up", withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold)), for: .normal)
         send.layer.cornerRadius = 15
-        send.accessibilityLabel = strings("aria.send_message")
         send.addAction(UIAction { [weak self] _ in self?.submit() }, for: .touchUpInside)
         NSLayoutConstraint.activate([
             attach.widthAnchor.constraint(equalToConstant: Self.minHeight), attach.heightAnchor.constraint(equalToConstant: Self.minHeight),

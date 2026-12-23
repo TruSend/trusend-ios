@@ -30,14 +30,21 @@ actor Authenticator {
     /// The consent decision and what is stored only with it: trigger impression record, "had a conversation" flag.
     let preferences: any KeyValueStore
     private let now: @Sendable () -> Date
+    private let sleep: @Sendable (TimeInterval) async -> Void
+
+    /// How long the app's closure may think. A request in it ends by itself within 60 s, the `URLSession` default, and
+    /// it may need two: its own session first, then the token. Beyond that the closure is considered stuck.
+    static let providerLimit: TimeInterval = 120
 
     private var provider: TokenProvider?
-    /// This device's anonymous visitor. Needed by the consent record; `nil` means the visitor has no id yet.
-    private(set) var visitorID: UUID?
+    private var visitor: UUID?
+    private var granted: Bool
+    /// Launched before the first unlock (a push, a background task): the stored consent and `visitorId` are not
+    /// readable yet. Holds what was decided meanwhile; `nil` once they are read.
+    private var unread: (consent: Bool?, erased: Bool)?
     private var cached: (token: String, expiresAt: Date?)?
     /// Merge was already attempted in this launch and refused: retry on the next launch.
     private var mergeRefused = false
-    private(set) var consent: Bool
     /// Grows when the visitor changes. A token request started before that discards its result:
     /// otherwise the previous person's token would land in memory and open the socket for the next one.
     private var epoch = 0
@@ -45,19 +52,49 @@ actor Authenticator {
     init(
         appID: String, api: PublicAPI,
         secrets: any KeyValueStore, preferences: any KeyValueStore,
-        now: @escaping @Sendable () -> Date = { Date() }
+        now: @escaping @Sendable () -> Date = { Date() },
+        sleep: @escaping @Sendable (TimeInterval) async -> Void = { try? await Task.sleep(nanoseconds: $0.nanoseconds) }
     ) {
         self.appID = appID
         self.api = api
         self.secrets = secrets
         self.preferences = preferences
         self.now = now
-        consent = preferences.string(for: Key.consent) == "granted"
-        if consent {
-            visitorID = secrets.string(for: Key.visitorID).flatMap(UUID.init)
+        self.sleep = sleep
+        // The lock is checked first: consent read before the unlock is absent only because of the lock, and nothing is
+        // erased on that ground.
+        unread = secrets.isLocked ? (nil, false) : nil
+        granted = unread == nil && preferences.string(for: Key.consent) == "granted"
+        if unread != nil { return }
+        if granted {
+            visitor = secrets.string(for: Key.visitorID).flatMap(UUID.init)
         } else {
             // The Keychain survived app deletion, but consent did not: without consent the value is not stored.
             secrets.set(nil, for: Key.visitorID)
+        }
+    }
+
+    /// This device's anonymous visitor. Needed by the consent record; `nil` means the visitor has no id yet.
+    var visitorID: UUID? {
+        readStored()
+        return visitor
+    }
+
+    var consent: Bool {
+        readStored()
+        return granted
+    }
+
+    /// After a launch before the first unlock: reads what `init` could not, as soon as it can be read.
+    private func readStored() {
+        guard let decided = unread, !secrets.isLocked else { return }
+        unread = nil
+        granted = decided.consent ?? (preferences.string(for: Key.consent) == "granted")
+        if decided.consent != nil { preferences.set(granted ? "granted" : "denied", for: Key.consent) }
+        if decided.erased || decided.consent == false {
+            secrets.set(nil, for: Key.visitorID)
+        } else if granted {
+            visitor = secrets.string(for: Key.visitorID).flatMap(UUID.init)
         }
     }
 
@@ -78,9 +115,16 @@ actor Authenticator {
 
     /// Decline or withdrawal removes `visitorId` from disk; in memory it lives until the end of the launch.
     func setConsent(_ granted: Bool) {
-        consent = granted
+        readStored()
+        self.granted = granted
         preferences.set(granted ? "granted" : "denied", for: Key.consent)
-        secrets.set(granted ? visitorID?.uuidString.lowercased() : nil, for: Key.visitorID)
+        guard unread == nil else {
+            unread?.consent = granted
+            // Tried at once, the process may end before the unlock; repeated by `readStored`.
+            if !granted { secrets.set(nil, for: Key.visitorID) }
+            return
+        }
+        secrets.set(granted ? visitor?.uuidString.lowercased() : nil, for: Key.visitorID)
     }
 
     /// The caller closes the anonymous socket before this call: a message sent during the transfer
@@ -122,9 +166,12 @@ actor Authenticator {
     // MARK: Anonymous
 
     private func anonymousToken() async throws -> String {
-        let id = visitorID ?? UUID()
-        if visitorID == nil {
-            visitorID = id
+        readStored()
+        // A new visitor here would replace the stored one.
+        guard unread == nil else { throw APIError.unavailable("the device has not been unlocked yet") }
+        let id = visitor ?? UUID()
+        if visitor == nil {
+            visitor = id
             if consent { secrets.set(id.uuidString.lowercased(), for: Key.visitorID) }
         }
         do {
@@ -140,7 +187,7 @@ actor Authenticator {
 
     // MARK: Signed in
 
-    private func identifiedToken(_ provider: TokenProvider, _ started: Int) async throws -> String {
+    private func identifiedToken(_ provider: @escaping TokenProvider, _ started: Int) async throws -> String {
         var token = try await appToken(provider)
         try stillCurrent(started)
         guard consent, !mergeRefused, let anonymous = visitorID else { return token }
@@ -175,15 +222,33 @@ actor Authenticator {
         return token
     }
 
-    private func appToken(_ provider: TokenProvider) async throws -> String {
-        guard let token = try? await provider(), !token.isEmpty else {
+    private func appToken(_ provider: @escaping TokenProvider) async throws -> String {
+        // The closure may ignore cancellation or never return, so it is not awaited directly. The first of an answer, the
+        // time limit and this task's cancellation ends the wait; a later answer has nobody to go to.
+        let (answers, feed) = AsyncStream.makeStream(of: String?.self)
+        let asking = Task {
+            feed.yield(try? await provider())
+            feed.finish()
+        }
+        let limit = Task { [sleep] in
+            await sleep(Self.providerLimit)
+            feed.finish()
+        }
+        defer {
+            asking.cancel()
+            limit.cancel()
+        }
+        var answer = answers.makeAsyncIterator()
+        guard let token = await answer.next() ?? nil, !token.isEmpty else {
             throw APIError.unavailable("identify returned no token")
         }
         return token
     }
 
     private func forgetVisitor() {
-        visitorID = nil
+        readStored()
+        visitor = nil
+        unread?.erased = true
         secrets.set(nil, for: Key.visitorID)
     }
 }

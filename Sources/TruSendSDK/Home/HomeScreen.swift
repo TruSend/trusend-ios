@@ -8,7 +8,7 @@ import UIKit
 /// on screen: otherwise Home → article → Home would open the socket anew every time.
 class HomeScreen: UIViewController {
     let core: Core
-    let strings: L10n
+    private(set) var strings: L10n
     private(set) var config: ChatConfig
     private(set) var theme: ChatTheme
     let scroll = UIScrollView()
@@ -18,7 +18,7 @@ class HomeScreen: UIViewController {
 
     init(_ core: Core) {
         self.core = core
-        strings = L10n(preferred: (core.options.locale.map { [$0] } ?? []) + Locale.preferredLanguages)
+        strings = L10n(preferred: [ChatConfig.language(core.config, app: core.options.locale)])
         config = ChatConfig(core.config, language: strings.language)
         theme = ChatTheme(config: config, appTheme: core.options.theme)
         super.init(nibName: nil, bundle: nil)
@@ -34,6 +34,21 @@ class HomeScreen: UIViewController {
 
     /// The core state or settings changed: the screen rereads its own.
     func refresh() {}
+
+    /// The Portal settings arrived after the screen was created and set another language (`ChatConfig.language`):
+    /// what was written once is written anew here, the `refresh` that follows redraws the rest.
+    /// ponytail: Help Center and an article open only with the settings loaded and need nothing of their own here.
+    func languageChanged() {
+        if #available(iOS 17.0, *) {
+            traitOverrides.layoutDirection = strings.isRightToLeft ? .rightToLeft : .leftToRight
+            navigationItem.titleView?.traitOverrides.layoutDirection = strings.isRightToLeft ? .rightToLeft : .leftToRight
+        }
+        setUpSheet()
+        for part in [view, navigationItem.titleView].compactMap({ $0 }) {
+            part.resetLabelSides()
+            alignLabels(in: part)
+        }
+    }
 
     /// The visitor changed: the screen drops, in the same step, what it holds of the previous person.
     @objc func forgetVisitor() {}
@@ -92,15 +107,18 @@ class HomeScreen: UIViewController {
             holdsConnection = true
             core.chatDidAppear()
         }
-        // A screen presented by the SDK itself closes with its own button; in an embedded one the app owns navigation.
-        if let navigation = navigationController, navigation.viewControllers.first === self, navigation.presentingViewController != nil {
-            navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .close, primaryAction: UIAction { [unowned self] _ in dismiss(animated: true) })
-            navigationItem.rightBarButtonItem?.accessibilityLabel = strings("common.close")
-            SheetGuard.install(on: navigation)
-            navigation.view.tintColor = DS.ink
-            if #available(iOS 17.0, *) { navigation.traitOverrides.layoutDirection = strings.isRightToLeft ? .rightToLeft : .leftToRight }
-        }
+        setUpSheet()
         coreChanged()
+    }
+
+    /// A screen presented by the SDK itself closes with its own button; in an embedded one the app owns navigation.
+    private func setUpSheet() {
+        guard let navigation = navigationController, navigation.viewControllers.first === self, navigation.presentingViewController != nil else { return }
+        navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .close, primaryAction: UIAction { [unowned self] _ in dismiss(animated: true) })
+        navigationItem.rightBarButtonItem?.accessibilityLabel = strings("common.close")
+        SheetGuard.install(on: navigation)
+        navigation.view.tintColor = DS.ink
+        if #available(iOS 17.0, *) { navigation.traitOverrides.layoutDirection = strings.isRightToLeft ? .rightToLeft : .leftToRight }
     }
 
     override func viewDidAppear(_ animated: Bool) {
@@ -123,12 +141,16 @@ class HomeScreen: UIViewController {
     }
 
     @objc private func coreChanged() {
+        let language = ChatConfig.language(core.config, app: core.options.locale)
+        let switched = language != strings.language
+        if switched { strings = L10n(preferred: [language]) }
         config = ChatConfig(core.config, language: strings.language)
         theme = ChatTheme(config: config, appTheme: core.options.theme)
         overrideUserInterfaceStyle = theme.style
         if let navigation = navigationController, navigation.viewControllers.first === self, navigation.presentingViewController != nil {
             navigation.overrideUserInterfaceStyle = theme.style
         }
+        if switched { languageChanged() }
         refresh()
     }
 
@@ -260,6 +282,14 @@ class HomeScreen: UIViewController {
         return TapRow(UI.stack(.horizontal, spacing: 12, alignment: .center, [avatar, labels]), label: spoken.compactMap { $0 }.joined(separator: ", ")) { [unowned self] in
             openChat(.chat(row.chatID))
         }
+    }
+}
+
+extension UIView {
+    /// Undoes `alignLabels` before a change of the SDK language: the side it set belongs to the previous one.
+    func resetLabelSides() {
+        if let label = self as? UILabel, label.textAlignment != .center { label.textAlignment = .natural }
+        subviews.forEach { $0.resetLabelSides() }
     }
 }
 

@@ -21,17 +21,20 @@ struct MediaInfo: Equatable {
 /// until closed.
 @MainActor
 final class MediaStore {
-    private unowned let core: Core
+    /// Held: an answer may arrive when the screen is closed and `configure` has replaced the core.
+    private let core: Core
     private var items: [Int64: MediaInfo] = [:]
     private var loading: Set<Int64> = []
     private(set) var unavailable: Set<Int64> = []
     private var files: [Int64: URL] = [:]
+    /// Pictures that did not load by a fresh link either: no new link is asked for them on every redraw.
+    private var broken: Set<Int64> = []
     var onChange: ((Int64) -> Void)?
 
     init(core: Core) { self.core = core }
 
     /// The visitor changed: download links and files of the previous one are not offered to the next.
-    func forget() { (items, unavailable, files) = ([:], [], [:]) }
+    func forget() { (items, unavailable, files, broken) = ([:], [], [:], []) }
 
     /// `nil`: still loading or unavailable; loading starts by itself.
     func info(_ id: Int64) -> MediaInfo? {
@@ -47,25 +50,71 @@ final class MediaStore {
         Task {
             defer { loading.remove(id); onChange?(id) }
             let epoch = core.visitorEpoch
-            let reply = try? await core.call("media.download", ["mediaId": id])
+            let item = await request(id)
             // The visitor changed while the link was on its way: it leads to the previous person's file.
             guard epoch == core.visitorEpoch else { return }
-            guard let reply, let url = reply.string("downloadUrl").flatMap(URL.web) else {
-                // A dropped connection does not make a file unavailable forever: the next row display asks again.
-                if core.status == .open { unavailable.insert(id) }
-                return
+            // A dropped connection does not make a file unavailable forever: the next row display asks again.
+            if let item { items[id] = item } else if core.status == .open { unavailable.insert(id) } else {
+                // `onChange` redraws the row, and the row asks again at once: a pause between attempts without a
+                // connection.
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
             }
-            items[id] = MediaInfo(
-                id: id, name: reply.string("fileName") ?? "file", mime: reply.string("mimeType") ?? "application/octet-stream",
-                size: reply.int("fileSize") ?? 0, url: url)
         }
+    }
+
+    private func request(_ id: Int64) async -> MediaInfo? {
+        guard let reply = try? await core.call("media.download", ["mediaId": id]), let url = reply.string("downloadUrl").flatMap(URL.web) else { return nil }
+        return MediaInfo(
+            id: id, name: reply.string("fileName") ?? "file", mime: reply.string("mimeType") ?? "application/octet-stream",
+            size: reply.int("fileSize") ?? 0, url: url)
+    }
+
+    /// A link lives for an hour: one that gave nothing is replaced with a fresh one. `nil`: there is none, or the
+    /// visitor changed and the file is the previous person's.
+    private func renew(_ old: MediaInfo) async -> MediaInfo? {
+        guard let known = items[old.id] else { return nil }
+        // Already replaced while this one was being tried.
+        if known.url != old.url { return known }
+        let epoch = core.visitorEpoch
+        guard let fresh = await request(old.id), epoch == core.visitorEpoch else { return nil }
+        items[old.id] = fresh
+        return fresh
+    }
+
+    /// The body of a refusal (an expired link, a deleted file) is not the file.
+    private static func download(_ url: URL) async -> URL? {
+        guard let (file, response) = try? await Attachments.session.download(from: url) else { return nil }
+        if let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) { return file }
+        try? FileManager.default.removeItem(at: file)
+        return nil
+    }
+
+    /// A tile's picture. It leaves memory when space is needed and is loaded again, by then its link may be dead.
+    func picture(_ info: MediaInfo) async -> UIImage? {
+        if let image = await ImageLoader.shared.image(info.url) { return image }
+        guard !broken.contains(info.id), let fresh = await renew(info) else { return nil }
+        let image = await ImageLoader.shared.image(fresh.url)
+        if image == nil { broken.insert(info.id) }
+        return image
     }
 
     /// The file on disk for the system preview. Stays in the temporary folder until the app is closed.
     func localFile(_ id: Int64) async -> URL? {
         if let file = files[id], FileManager.default.fileExists(atPath: file.path) { return file }
         let epoch = core.visitorEpoch
-        guard let info = items[id], let (downloaded, _) = try? await Attachments.session.download(from: info.url) else { return nil }
+        if items[id] == nil {
+            // A photo under "+N" has no tile: nothing has asked for its link yet.
+            let item = await request(id)
+            guard epoch == core.visitorEpoch else { return nil }
+            items[id] = item
+        }
+        guard var info = items[id] else { return nil }
+        var file = await Self.download(info.url)
+        if file == nil, let fresh = await renew(info) {
+            info = fresh
+            file = await Self.download(info.url)
+        }
+        guard let downloaded = file else { return nil }
         // The visitor changed during the download: the file does not land in the folder that was just emptied.
         // Nor does a file several times larger than anything the server accepts.
         let size = (try? downloaded.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? .max
@@ -132,7 +181,10 @@ final class MediaGridView: UIView {
         var inner: UIView
         if let info = screen.media.info(id) {
             if info.isImage {
-                inner = RemoteImageView(info.url)
+                let picture = RemoteImageView(nil)
+                picture.image = ImageLoader.shared.cached(info.url)
+                if picture.image == nil { Task { [weak picture, media = screen.media] in await picture?.fadeIn(media.picture(info)) } }
+                inner = picture
                 button.accessibilityLabel = ids.count > 1 ? strings("album.tile.open", "\(index + 1)", "\(ids.count)") : strings("media.open")
                 button.accessibilityTraits.insert(.image)
             } else if single, !info.isVideo {
@@ -292,11 +344,12 @@ final class AttachmentPicker: NSObject, PHPickerViewControllerDelegate, UIImageP
     var generation = 0
 
     /// Files of a finished pick go to the screen, unless the visitor changed while they were loading.
-    private func deliver(_ files: [URL], of picked: Int, pickedAt started: Int) {
-        guard started == generation else {
+    /// The picker lives as long as its screen: without it there is nobody to give them to.
+    private static func deliver(_ files: [URL], of picked: Int, pickedAt started: Int, to picker: AttachmentPicker?) {
+        guard let picker, started == picker.generation else {
             return files.forEach { try? FileManager.default.removeItem(at: $0.deletingLastPathComponent()) }
         }
-        onPick?(files, files.count < picked)
+        picker.onPick?(files, files.count < picked)
     }
 
     func menu(strings: L10n, from host: ChatViewController, room: Int) -> UIMenu {
@@ -331,10 +384,10 @@ final class AttachmentPicker: NSObject, PHPickerViewControllerDelegate, UIImageP
 
     /// Images from the system "Paste" menu.
     func take(_ providers: [NSItemProvider]) {
-        Task { [started = generation] in
+        Task { [weak self, started = generation] in
             var files: [URL] = []
             for provider in providers { if let file = await Self.image(from: provider) { files.append(file) } }
-            deliver(files, of: providers.count, pickedAt: started)
+            Self.deliver(files, of: providers.count, pickedAt: started, to: self)
         }
     }
 
@@ -360,14 +413,14 @@ final class AttachmentPicker: NSObject, PHPickerViewControllerDelegate, UIImageP
     func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
         picker.dismiss(animated: true)
         let providers = results.map(\.itemProvider)
-        Task { [started = generation] in
+        Task { [weak self, started = generation] in
             var files: [URL] = []
             for provider in providers {
                 let file = provider.hasItemConformingToTypeIdentifier(UTType.movie.identifier)
                     ? await Self.video(from: provider) : await Self.image(from: provider)
                 if let file { files.append(file) }
             }
-            deliver(files, of: providers.count, pickedAt: started)
+            Self.deliver(files, of: providers.count, pickedAt: started, to: self)
         }
     }
 
@@ -379,14 +432,14 @@ final class AttachmentPicker: NSObject, PHPickerViewControllerDelegate, UIImageP
     func imagePickerControllerDidCancel(_ picker: UIImagePickerController) { picker.dismiss(animated: true) }
 
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-        Task { [started = generation] in
+        Task { [weak self, started = generation] in
             var files: [URL] = []
             for url in urls {
                 if let file = await Attachments.stash(pickedFile: url) { files.append(file) }
                 // `asCopy` left the picked file in the app's Inbox folder: it is not kept there.
                 try? FileManager.default.removeItem(at: url)
             }
-            deliver(files, of: urls.count, pickedAt: started)
+            Self.deliver(files, of: urls.count, pickedAt: started, to: self)
         }
     }
 }

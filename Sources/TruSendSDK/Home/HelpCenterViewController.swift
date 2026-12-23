@@ -32,6 +32,9 @@ final class HelpCenterViewController: HomeScreen, UITextFieldDelegate {
         super.init(core)
     }
 
+    /// The answer stream does not hold the screen: it runs on under an article and ends when the screen is gone.
+    deinit { answerTask?.cancel() }
+
     override func viewDidLoad() {
         super.viewDidLoad()
         title = strings("navigation.help")
@@ -150,18 +153,19 @@ final class HelpCenterViewController: HomeScreen, UITextFieldDelegate {
         field.resignFirstResponder()
         scroll.setContentOffset(CGPoint(x: 0, y: -scroll.adjustedContentInset.top), animated: true)
         render()
-        answerTask = Task {
+        answerTask = Task { [weak self, core, strings] in
             var state = AnswerState()
             do {
                 // The gateway allows an answer only with a visitor token; without one the server refuses with an
                 // `error` frame.
                 let token = try? await core.auth.token()
-                for try await frame in api.answer(appID: core.appID, query: question, locale: strings.language, bearer: token) {
+                for try await frame in core.api.answer(appID: core.appID, query: question, locale: strings.language, bearer: token) {
+                    guard self != nil else { return }
                     state.apply(frame)
                     card.show(state)
                 }
             } catch {}
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, self != nil else { return }
             state.finish()
             card.show(state)
         }

@@ -74,6 +74,10 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate {
     private var unreadCaptured = false
     private var didInitialScroll = false
     var stickToBottom = true
+    /// The field of a card in the feed that has the keyboard: until it lets go the feed does not follow the bottom.
+    weak var editedField: UIView? {
+        didSet { if editedField == nil { view.setNeedsLayout() } }
+    }
     private var newBelow = 0
     private var lastKnownPts: Int64 = 0
     private var loadingEarlier = false
@@ -87,7 +91,8 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate {
     private var awaitingEnd: DispatchWorkItem?
     private var readTimer: Task<Void, Never>?
     private var dwell = ReadDwell()
-    /// The pts up to which the read mark is already sent: the same message is not marked twice.
+    /// The pts up to which the read mark is already sent: the same message is not marked twice. `-1`: "read
+    /// everything" is sent; it is not sent again, while messages above `readPts` are still marked by number.
     private var readSent: Int64 = 0
     /// Rows that just appeared at the bottom of the feed: the cell fades in when it comes on screen.
     private var arrivals: [ChatRow: (style: Arrival, at: Date)] = [:]
@@ -176,11 +181,13 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate {
     private let branding = UI.label(nil, .caption1, color: DS.mutedInk.withAlphaComponent(0.7), lines: 1, alignment: .center)
     private var wasDisconnected = false
     private var observers: [NSObjectProtocol] = []
+    /// A cancelled back swipe or sheet pull calls `viewWillAppear` again with no `viewDidDisappear` before it: the
+    /// screen is counted in the core once.
+    private var holdsConnection = false
 
     init(_ core: Core) {
         self.core = core
-        // The language from `TruSend.Options`, otherwise the device languages in order.
-        strings = L10n(preferred: (core.options.locale.map { [$0] } ?? []) + Locale.preferredLanguages)
+        strings = L10n(preferred: [ChatConfig.language(core.config, app: core.options.locale)])
         config = ChatConfig(core.config, language: strings.language)
         theme = ChatTheme(config: config, appTheme: core.options.theme)
         composer = ComposerView(strings: strings, theme: theme)
@@ -210,6 +217,7 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate {
         // Selector-based: removed by the system with the screen. Unlike `onChange`, it also works while the screen is
         // covered by its own full-screen preview or camera.
         NotificationCenter.default.addObserver(self, selector: #selector(visitorChanged), name: Core.visitorChanged, object: core)
+        NotificationCenter.default.addObserver(self, selector: #selector(textSizeChanged), name: UIContentSizeCategory.didChangeNotification, object: nil)
         view.backgroundColor = DS.canvas
         // The interface language also sets the writing direction: Arabic is laid out right to left.
         // ponytail: before iOS 17 the direction comes from the app language; there is no way to override it for one
@@ -399,7 +407,8 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate {
             composer.setAttachments(pending)
             composerNotice = nil
         }
-        picker.onPick = { [unowned self] in attach($0, unreadable: $1) }
+        // Files may be ready when the screen is gone; the picker deletes them then.
+        picker.onPick = { [weak self] in self?.attach($0, unreadable: $1) }
     }
 
     // MARK: Screen lifecycle
@@ -408,30 +417,35 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate {
         super.viewWillAppear(animated)
         core.listen(self, #selector(reload), on: true)
         core.listen(self, #selector(ephemeralArrived), to: Core.ephemeral, on: true)
-        core.chatDidAppear()
-        observers = [
-            NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated {
-                    self?.scheduleRead()
-                    // The visitor may have returned from the email with the confirmation link: reread the copy state.
-                    self?.transcriptLoadedFor = nil
-                    self?.loadTranscriptIfNeeded()
-                }
-            },
-        ]
-        // A chat presented by the SDK itself is closed with its own button; in an embedded one the app owns
-        // navigation.
-        if let navigation = navigationController, navigation.viewControllers.first === self, navigation.presentingViewController != nil {
-            navigationItem.leftBarButtonItem = UIBarButtonItem(systemItem: .close, primaryAction: UIAction { [unowned self] _ in dismiss(animated: true) })
-            navigationItem.leftBarButtonItem?.accessibilityLabel = strings("aria.close_chat")
-            SheetGuard.install(on: navigation)
-            if #available(iOS 17.0, *) { navigation.traitOverrides.layoutDirection = strings.isRightToLeft ? .rightToLeft : .leftToRight }
+        if !holdsConnection {
+            holdsConnection = true
+            core.chatDidAppear()
+            observers = [
+                NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        self?.scheduleRead()
+                        // The visitor may have returned from the email with the confirmation link: reread the copy state.
+                        self?.transcriptLoadedFor = nil
+                        self?.loadTranscriptIfNeeded()
+                    }
+                },
+            ]
         }
+        setUpSheet()
         Task {
             consentAsked = await core.consentDecided
             refreshChrome()
         }
         reload()
+    }
+
+    /// A chat presented by the SDK itself is closed with its own button; in an embedded one the app owns navigation.
+    private func setUpSheet() {
+        guard let navigation = navigationController, navigation.viewControllers.first === self, navigation.presentingViewController != nil else { return }
+        navigationItem.leftBarButtonItem = UIBarButtonItem(systemItem: .close, primaryAction: UIAction { [unowned self] _ in dismiss(animated: true) })
+        navigationItem.leftBarButtonItem?.accessibilityLabel = strings("aria.close_chat")
+        SheetGuard.install(on: navigation)
+        if #available(iOS 17.0, *) { navigation.traitOverrides.layoutDirection = strings.isRightToLeft ? .rightToLeft : .leftToRight }
     }
 
     override func viewDidDisappear(_ animated: Bool) {
@@ -440,7 +454,10 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate {
         stopTyping()
         core.listen(self, #selector(reload), on: false)
         core.listen(self, #selector(ephemeralArrived), to: Core.ephemeral, on: false)
-        core.chatDidDisappear()
+        if holdsConnection {
+            holdsConnection = false
+            core.chatDidDisappear()
+        }
         observers.forEach(NotificationCenter.default.removeObserver)
         observers = []
         readTimer?.cancel()
@@ -454,7 +471,15 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate {
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         // The keyboard and the growing input field change the feed height: the last message stays visible.
-        if stickToBottom, didInitialScroll, !arriving { scrollToBottom(animated: false) }
+        // A field of a card in the feed outranks it: what is being typed stays above the keyboard.
+        if let editedField {
+            collection.layoutIfNeeded()
+            if !collection.isTracking {
+                collection.scrollRectToVisible(editedField.convert(editedField.bounds, to: collection).insetBy(dx: 0, dy: -40), animated: false)
+            }
+        } else if stickToBottom, didInitialScroll, !arriving {
+            scrollToBottom(animated: false)
+        }
         [topBars, bottomBars, connectionStrip].forEach(alignLabels)
         // "Powered by" hides while the keyboard is open: there is no room for a caption between field and keyboard.
         let hidesBranding = config.removeBranding || view.keyboardLayoutGuide.layoutFrame.height > view.safeAreaInsets.bottom + 1
@@ -469,13 +494,13 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate {
         view.subviews.forEach(alignLabels)
     }
 
-    override func traitCollectionDidChange(_ previous: UITraitCollection?) {
-        super.traitCollectionDidChange(previous)
-        // Font size and theme change: rows are rebuilt with the new metrics.
-        if previous?.preferredContentSizeCategory != traitCollection.preferredContentSizeCategory
-            || previous?.userInterfaceStyle != traitCollection.userInterfaceStyle {
-            contents = [:]
-            render()
+    /// Rows are rebuilt with the new metrics: bold and code in a message do not grow by themselves. By notification:
+    /// `traitCollectionDidChange` did not arrive here on iOS 26. The theme needs no rebuild, colors are dynamic.
+    @objc private func textSizeChanged() {
+        // The notification comes a moment before the views learn the new size, and card buttons are laid out by it.
+        DispatchQueue.main.async { [weak self] in
+            self?.contents = [:]
+            self?.render()
         }
     }
 
@@ -677,6 +702,9 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate {
 
     private func applyConfig() {
         shownConfig = core.config
+        let language = ChatConfig.language(core.config, app: core.options.locale)
+        let switched = language != strings.language
+        if switched { strings = L10n(preferred: [language]) }
         config = ChatConfig(core.config, language: strings.language)
         theme = ChatTheme(config: config, appTheme: core.options.theme)
         overrideUserInterfaceStyle = theme.style
@@ -692,8 +720,32 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate {
         brandingBar.isHidden = config.removeBranding
         contents = [:]
         guard isViewLoaded else { return }
+        if switched { languageChanged() }
         render()
         refreshChrome()
+    }
+
+    /// The Portal settings arrived after the screen was created and set another language (`ChatConfig.language`):
+    /// what was written once is written anew here, `render` and `refreshChrome` redraw the rest.
+    private func languageChanged() {
+        if #available(iOS 17.0, *) {
+            traitOverrides.layoutDirection = strings.isRightToLeft ? .rightToLeft : .leftToRight
+            navigationItem.titleView?.traitOverrides.layoutDirection = strings.isRightToLeft ? .rightToLeft : .leftToRight
+        }
+        setUpSheet()
+        collection.accessibilityLabel = strings("aria.message_list")
+        downButton.accessibilityLabel = strings("chat.scrollToLatest")
+        shownGreeting = [nil] // equals no greeting: the empty feed is drawn again
+        for part in [view, navigationItem.titleView].compactMap({ $0 }) {
+            part.resetLabelSides()
+            alignLabels(in: part)
+        }
+        // Translations made so far are into the previous language, and so is the offer to translate.
+        translations.forEach { $0.cancel() }
+        (translations, offersTranslation, translating) = ([], false, [])
+        core.translation.forgetTexts()
+        composer.setStrings(strings)
+        composer.setAttachments(pending)
     }
 
     // MARK: Ephemeral events
@@ -810,7 +862,9 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate {
 
         var fresh: [ChatRow: RowContent] = [:]
         for row in rows.rows { fresh[row] = content(for: row, outgoing: outgoing) }
-        let changed = rows.rows.filter { contents[$0] != nil && contents[$0] != fresh[$0] }
+        // Judged by what is on screen: an emptied `contents` (a new theme, language or text size) redraws every row.
+        let shown = Set(dataSource.snapshot().itemIdentifiers)
+        let changed = rows.rows.filter { shown.contains($0) && contents[$0] != fresh[$0] }
         contents = fresh
 
         var snapshot = NSDiffableDataSourceSnapshot<Int, ChatRow>()
@@ -819,8 +873,9 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate {
         snapshot.reconfigureItems(changed)
 
         // Reading position: at the bottom we stay at the bottom; higher up, the row under the finger does not move.
-        let anchor = stickToBottom ? nil : anchorRow()
-        let arrivedAt = didInitialScroll && stickToBottom && view.window != nil ? markArrivals(since: dataSource.snapshot().itemIdentifiers) : nil
+        let follows = stickToBottom && editedField == nil
+        let anchor = follows ? nil : anchorRow()
+        let arrivedAt = didInitialScroll && follows && view.window != nil ? markArrivals(since: dataSource.snapshot().itemIdentifiers) : nil
         let arrived = arrivedAt != nil
         dataSource.apply(snapshot, animatingDifferences: false)
         collection.layoutIfNeeded()
@@ -836,7 +891,7 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate {
             } else {
                 scrollToBottom(animated: false)
             }
-        } else if stickToBottom {
+        } else if follows {
             // The feed scrolls to a new row rather than jumping.
             let height = collection.contentSize.height
             let gap = bottomOffset - collection.contentOffset.y
@@ -1074,7 +1129,7 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate {
             readSent = high
             sendRead(chatID, low...high)
         } else if ripe.contains(everything), unread.isEmpty {
-            readSent = .max
+            readSent = -1
             sendRead(chatID, nil)
         }
         if let next {

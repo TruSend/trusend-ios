@@ -47,7 +47,7 @@ targets: [
 ```swift
 import TruSendSDK
 
-// Once at app launch. Makes no network requests until the chat is opened.
+// Once at app launch. For a new visitor makes no network requests until the chat is opened.
 TruSend.configure(appId: "your-app-id")
 
 // From a button in your app.
@@ -67,6 +67,14 @@ Button("Contact support") {
 ```
 
 All calls are made from the main thread.
+
+When a known visitor already had a conversation, the SDK updates the unread counter without the chat:
+at launch (this needs storage consent), after `identify` and when the app returns to the foreground,
+at most once in 5 minutes. It loads the organization settings, gets a token (your `identify` closure
+is called), opens a short connection and registers the installation for push notifications. If the
+removal of a signed-out visitor's installation did not reach the server, it is sent again at launch,
+on return to the foreground and when the network appears. `setConsent`, and `setPushToken` with a new
+token for a registered installation, also send a request without waiting for the chat.
 
 ## Signed-in users
 
@@ -190,7 +198,8 @@ The handler receives `http`, `https`, `mailto` and `tel` addresses; anything els
 it. A link is written by an agent, the AI or your Help Center, and may quote text a visitor sent:
 do not hand it to a router that runs actions (payments, account changes, deep links with
 parameters) without checking where it leads. When the text of a link names one site and its address
-leads to another, the chat shows the real site next to the text.
+leads to another, or to a phone number or a mailbox elsewhere, the chat shows the real address next
+to the text.
 
 ## Cart
 
@@ -237,17 +246,25 @@ Log records never contain tokens, message text or email addresses.
 
 The support conversation, an anonymous visitor ID or your user ID, the screen name from
 `setScreen`, the OS version, app version and device model sent along with a message, and, for push
-notifications, the APNs device token with a random installation ID. The anonymous visitor ID is
-stored in the Keychain, and only with consent; so is the visitor's choice of the message sound, in
-`UserDefaults`. The installation ID is stored in the Keychain in any case, see
-[Push notifications](#push-notifications). What the SDK keeps is kept per `appId`. This is declared
+notifications, the APNs device token with a random installation ID. The SDK also sends what the
+visitor enters in forms (email, phone and other fields your organization asks for), Help Center
+searches and questions to the AI, article views and ratings, and events of the proactive messages
+shown.
+
+The anonymous visitor ID is stored in the Keychain, and only with consent. Also only with consent,
+`UserDefaults` keeps the choice of the message sound and of translation, the record of proactive
+messages shown, the fact that the visitor had a conversation, and which AI answers were rated. The
+consent decision itself is always kept. The installation ID is stored in the Keychain in any case, see
+[Push notifications](#push-notifications). What the SDK keeps is kept per `appId`, except the sound choice. This is declared
 in the bundled privacy manifest.
 
 Photos from the gallery and the camera, and JPEG, HEIC and TIFF photos picked in Files, are sent
 without their metadata (location, camera, date). Videos are sent without the location. Other files
 are sent as they are.
 
-Images, files and Help Center articles are loaded without cookies and are not cached on disk. An article may embed pictures from other sites, and those sites then see the request.
+Images, files and Help Center articles are loaded without cookies and without a disk cache. A file the
+visitor opened or picked to send stays in the app's temporary folder until the visitor changes, the
+next `configure`, or the system cleans it. An article may embed pictures from other sites, and those sites then see the request.
 
 ## License
 

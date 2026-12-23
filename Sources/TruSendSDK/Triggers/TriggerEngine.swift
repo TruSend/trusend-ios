@@ -35,6 +35,16 @@ final class TriggerEngine {
     init(appID: String, api: PublicAPI, auth: Authenticator, log: Log, now: @escaping () -> Date = { Date() }) {
         (self.appID, self.api, self.auth, self.log, self.now) = (appID, api, auth, log, now)
         foregroundSince = now()
+        readStored()
+    }
+
+    /// Launched before the first unlock: the record is not readable yet, and nothing is written over it.
+    private var unread = true
+
+    /// Also called by the core when the device has been unlocked.
+    func readStored() {
+        guard unread, !auth.secrets.isLocked else { return }
+        unread = false
         // A record exists, so this is not the first launch. Without consent it is not on disk,
         // and the launch counts as first.
         if let stored = auth.preferences.string(for: Self.storeKey).flatMap({ try? JSONDecoder().decode(TriggerLedger.Visitor.self, from: Data($0.utf8)) }) {
@@ -113,6 +123,7 @@ final class TriggerEngine {
     /// `identify` and `logout`: the previous visitor's impressions and `sessionId` do not pass to the next. After
     /// logout it is a new person, and the visitor record starts over; sign-in keeps it for the same person.
     func visitorChanged(forget: Bool) {
+        if forget { unread = false }
         sessionID = UUID().uuidString.lowercased()
         ledger = TriggerLedger(visitor: forget ? .init() : ledger.visitor)
         persist()
@@ -122,6 +133,7 @@ final class TriggerEngine {
     func consentChanged() { persist() }
 
     private func persist() {
+        guard !unread else { return }
         Task {
             // State is read after the wait: whichever write arrives last, it is fresh.
             let consent = await auth.consent

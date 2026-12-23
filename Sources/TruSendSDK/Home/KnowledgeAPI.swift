@@ -81,9 +81,7 @@ extension PublicAPI {
         if let body {
             json = try await post("/public/knowledge/" + path, body.merging(["appId": appID]) { own, _ in own })
         } else {
-            var url = URLComponents(url: baseURL.appendingPathComponent("/public/knowledge/" + path), resolvingAgainstBaseURL: false)!
-            url.queryItems = [URLQueryItem(name: "appId", value: appID)] + query
-            json = try await send(URLRequest(url: url.url!))
+            json = try await get("/public/knowledge/" + path, [URLQueryItem(name: "appId", value: appID)] + query)
         }
         // A semantic refusal (`INVALID_CURSOR`, no organization) comes as 200 with `success: false`.
         guard json.bool("success") != false else { throw APIError.refused(status: 200, reason: nil, message: json.string("message")) }
@@ -118,11 +116,22 @@ extension SyncEngine {
 }
 
 extension Core {
-    private static let launchVisitor = UUID()
-
-    /// `visitorId` of an article rating. While the visitor has none of their own, one per launch: no new one is
-    /// created for a rating, and a repeated rating after a restart is then counted twice.
-    var feedbackVisitor: UUID { get async { await auth.visitorID ?? Core.launchVisitor } }
+    /// `visitorId` of an article rating, the same until the visitor changes or the launch ends. While the visitor has
+    /// none of their own, a random one: no new one is created for a rating, and a repeated rating after a restart is
+    /// then counted twice.
+    var feedbackVisitor: UUID {
+        get async {
+            if let ratingVisitor { return ratingVisitor }
+            let epoch = inputEpoch
+            // In the middle of a visitor change `auth` still names the previous person.
+            let known = forgettingVisitor == 0 ? await auth.visitorID : nil
+            // The visitor changed meanwhile: this rating is the previous person's.
+            guard epoch == inputEpoch else { return known ?? UUID() }
+            let visitor = ratingVisitor ?? known ?? UUID()
+            ratingVisitor = visitor
+            return visitor
+        }
+    }
 
     /// The list was pulled down: the `chats.previews` snapshot is requested anew, a closed connection is retried.
     func refreshConversations() async {

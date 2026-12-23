@@ -142,6 +142,9 @@ struct TranslationState: Equatable {
     private(set) var showsOriginal = false
     /// Translations by `messageId`, until the end of the launch.
     var texts: [Int64: String] = [:]
+    /// Hashes of the texts the server answered for, by `messageId`, whether or not it translated them: a message is
+    /// not asked about again until edited.
+    private var answered: [Int64: Int] = [:]
 
     /// - Parameter stored: the remembered answer, `on` or `off`.
     init(stored: String? = nil) {
@@ -161,6 +164,31 @@ struct TranslationState: Equatable {
     }
 
     mutating func toggleOriginal() { showsOriginal.toggle() }
+
+    /// What goes into one request: up to 50 messages and 10 000 characters, which the server counts in UTF-16 units.
+    /// A message over the limit by itself is never sent: a refusal would turn translation off for the whole launch.
+    func batch(_ messages: [(id: Int64, text: String)]) -> [Int64: String] {
+        let limit = 10_000
+        var batch: [Int64: String] = [:]
+        var size = 0
+        let wanted = messages.filter { answered[$0.id] != $0.text.hashValue && $0.text.utf16.count <= limit }
+        for message in wanted.suffix(50) where size + message.text.utf16.count <= limit {
+            batch[message.id] = message.text
+            size += message.text.utf16.count
+        }
+        return batch
+    }
+
+    /// The server answered for `batch`; `translated` is keyed by the same numbers as strings.
+    mutating func receive(_ translated: [String: String], for batch: [Int64: String]) {
+        for (id, text) in batch {
+            (texts[id], answered[id]) = (translated["\(id)"], text.hashValue)
+        }
+    }
+
+    /// The visitor or the interface language changed: the translations are of another conversation or into another
+    /// language.
+    mutating func forgetTexts() { (texts, answered) = ([:], [:]) }
 
     /// A message's translation, if it is currently shown: in the feed and wherever the message is quoted.
     func shown(_ id: Int64) -> String? { isOn && !showsOriginal ? texts[id] : nil }
@@ -384,8 +412,9 @@ enum ProductButton: Equatable {
     }
 }
 
-/// A link whose text names one site while its address leads to another: the classic disguise. The text stays as
-/// written, and the real site is added after it. Nothing in the chat shows an address otherwise.
+/// A link whose text names one site while its address leads to another, or to a phone or a mailbox: the classic
+/// disguise. The text stays as written, and the real address is added after it. Nothing in the chat shows an address
+/// otherwise.
 enum LinkLabel {
     /// Direction controls: inside a link text they reverse how an address reads on screen.
     private static let direction: ClosedRange<Unicode.Scalar> = "\u{202A}"..."\u{202E}"
@@ -407,27 +436,79 @@ enum LinkLabel {
         return NSRange(location: start, length: end - start)
     }
 
+    private static func bare(_ host: String) -> String { host.hasPrefix("www.") ? String(host.dropFirst(4)) : host }
+
+    /// Where an address leads: how to show it, and its sites. A phone has none, a letter may go to several mailboxes.
+    private static func target(_ url: URL) -> (shown: String, sites: [String])? {
+        switch url.scheme?.lowercased() {
+        case "http", "https": return url.host.map { bare($0.lowercased()) }.map { ($0, [$0]) }
+        case "mailto", "tel":
+            // As written in the address, percent-encoded: a decoded one could carry a text of its own.
+            let parts = url.absoluteString.drop { $0 != ":" }.dropFirst().drop { $0 == "/" }.prefix { $0 != "#" }
+                .split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false)
+            // `mailto:?to=`, `cc` and `bcc` name recipients too.
+            let fields = (parts.count > 1 && url.scheme?.lowercased() == "mailto" ? parts[1] : "").split(separator: "&").map { $0.split(separator: "=", maxSplits: 1) }
+            let recipients = fields.filter { $0.count == 2 && ["to", "cc", "bcc"].contains(($0[0].removingPercentEncoding ?? "").lowercased()) }.map { $0[1] }
+            let shown = (parts.prefix(1) + recipients).filter { !$0.isEmpty }.joined(separator: ",")
+            // Each recipient on its own: one that does not decode or has no `@` hides none of the others and counts as
+            // a foreign site, an empty name that matches nothing.
+            func split(_ text: String) -> [String] { text.split { $0 == "," || $0 == ";" }.map(String.init) }
+            let boxes = split(shown).flatMap { split($0.removingPercentEncoding ?? $0) }.map { $0.lowercased() }
+            return shown.isEmpty ? nil : (shown, boxes.map { box in box.lastIndex(of: "@").map { bare(String(box[box.index(after: $0)...])) } ?? "" })
+        default: return nil
+        }
+    }
+
     /// ` (real.site)` when the text names another site, or the address hides its site behind a name before `@`;
     /// `nil` when the text is honest or names none. Several addresses: links that stand side by side read as one text.
+    /// A phone or a mailbox behind the name of a site is shown whole, unless the text already has it.
     /// ponytail: a look-alike letter of another alphabet inside a name is not caught; compare scripts if it matters.
     static func disguise(_ label: String, _ urls: [URL]) -> String? {
-        func bare(_ host: String) -> String { host.hasPrefix("www.") ? String(host.dropFirst(4)) : host }
-        let web = urls.filter { ["http", "https"].contains($0.scheme?.lowercased() ?? "") }
-        var real: [String] = []
-        for host in web.compactMap({ $0.host?.lowercased() }).map(bare) where !real.contains(host) { real.append(host) }
-        guard !real.isEmpty, let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else { return nil }
         // Invisible characters split a name without changing how it reads: the text is checked without them.
         let seen = String(String.UnicodeScalarView(label.unicodeScalars.filter { $0.properties.generalCategory != .format }))
+        let web = urls.filter { ["http", "https"].contains($0.scheme?.lowercased() ?? "") }
+        let real = web.compactMap(target) + urls.filter { !web.contains($0) }.compactMap(target).filter { !seen.contains($0.shown) }
+        guard !real.isEmpty, let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else { return nil }
         let named = detector.matches(in: seen, range: NSRange(seen.startIndex..., in: seen)).compactMap { $0.url?.host?.lowercased() }.map(bare)
         // A page of the same site under another subdomain is not a disguise.
         func same(_ one: String, _ other: String) -> Bool { one == other || one.hasSuffix("." + other) || other.hasSuffix("." + one) }
-        let foreign = named.contains { name in real.contains { !same(name, $0) } }
-        return foreign || web.contains { $0.user != nil } ? " (\(real.joined(separator: ", ")))" : nil
+        let foreign = named.contains { name in real.contains { $0.sites.isEmpty || $0.sites.contains { !same(name, $0) } } }
+        guard foreign || web.contains(where: { $0.user != nil }) else { return nil }
+        var shown: [String] = []
+        for address in real.map(\.shown) where !shown.contains(address) { shown.append(address) }
+        return " (\(shown.joined(separator: ", ")))"
     }
 
     static func honest(_ label: String, _ url: URL?) -> String {
         let label = plain(label)
         return label + (url.flatMap { disguise(label, [$0]) } ?? "")
+    }
+}
+
+/// Where a web view with an article may go. An article is loaded without an address of its own, as `about:blank`.
+enum ArticleNavigation {
+    /// - Parameter isLink: the visitor tapped a link; otherwise the page itself is loading, or its markup redirects.
+    /// - Returns: a tapped link stays in the view only when it leads to a place in the same article (`#section`).
+    static func allows(_ url: URL?, isLink: Bool) -> Bool {
+        isLink ? section(url) != nil : url?.scheme == "about"
+    }
+
+    /// The section of the same article an address leads to. Cut from the text: `URL.fragment` is empty for `about:`.
+    static func section(_ url: URL?) -> String? {
+        guard let address = url?.absoluteString, address.hasPrefix("about:blank#") else { return nil }
+        let name = String(address.dropFirst("about:blank#".count))
+        return name.removingPercentEncoding ?? name
+    }
+}
+
+extension String {
+    /// The beginning that fits `limit` UTF-16 units, as the server counts, cut between characters.
+    func prefix(utf16 limit: Int) -> String {
+        var left = limit
+        return String(prefix { character in
+            left -= character.utf16.count
+            return left >= 0
+        })
     }
 }
 

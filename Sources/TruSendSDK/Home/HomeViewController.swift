@@ -56,6 +56,11 @@ final class HomeViewController: HomeScreen {
         if isViewLoaded { render() }
     }
 
+    override func languageChanged() {
+        super.languageChanged()
+        shown = nil
+    }
+
     override func refresh() {
         guard isViewLoaded else { return }
         render()

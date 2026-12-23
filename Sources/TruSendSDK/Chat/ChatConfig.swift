@@ -158,6 +158,16 @@ struct ChatConfig {
 
     var localeMode: String { text(general, "localeMode") ?? "AUTO" }
     var fallbackLocale: String? { text(general, "fallbackLocale")?.lowercased() }
+
+    /// Interface language, by the web widget's precedence: the app's own choice (`TruSend.Options.locale`), then the
+    /// language fixed in the Portal (`MANUAL`), then the device languages in order (`AUTO`), then the Portal fallback,
+    /// for when none of them has a dictionary. A tag without a dictionary gives way to the next one, the last is English.
+    static func language(_ config: OrgConfig?, app: String?, device: [String] = Locale.preferredLanguages) -> String {
+        let portal = ChatConfig(config, language: "")
+        let policy = (portal.localeMode.uppercased() == "MANUAL" ? [] : device) + [portal.fallbackLocale].compactMap { $0 }
+        return ([app].compactMap { $0 } + policy).lazy.compactMap(L10n.match).first ?? "en"
+    }
+
     var authMode: String { text(root["install"] as? [String: Any] ?? [:], "authMode") ?? "" }
 
     static func date(_ iso: String) -> Date? {

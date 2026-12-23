@@ -108,11 +108,28 @@ final class ArticleViewController: HomeScreen, WKNavigationDelegate, UITextViewD
     /// The web view loads nothing but the article itself: a link goes to the app's handler,
     /// a redirect from the markup does not lead to a foreign page.
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
-        guard action.navigationType == .linkActivated, let url = action.request.url else {
-            return action.request.url?.scheme == "about" ? .allow : .cancel
+        let isLink = action.navigationType == .linkActivated
+        if ArticleNavigation.allows(action.request.url, isLink: isLink) {
+            if isLink, let section = ArticleNavigation.section(action.request.url) { reveal(section, in: webView) }
+            return .allow
         }
-        open(url)
+        if isLink, let url = action.request.url { open(url) }
         return .cancel
+    }
+
+    /// The web view is as tall as the article and has nowhere to scroll: the screen itself goes to the section.
+    /// The article's own scripts stay off, this one runs in the app's world.
+    private func reveal(_ section: String, in web: WKWebView) {
+        // The name comes from the article: it goes into the script as a quoted string.
+        guard let quoted = try? String(decoding: JSONEncoder().encode(section), as: UTF8.self) else { return }
+        let find = "(name => (document.getElementById(name) || document.getElementsByName(name)[0] || (/^(top)?$/i.test(name) ? document.documentElement : null))?.getBoundingClientRect().top)(\(quoted))"
+        web.evaluateJavaScript(find, in: nil, in: .defaultClient) { [weak self, weak web] result in
+            guard let self, let web, case .success(let top as Double) = result else { return }
+            let inset = scroll.adjustedContentInset
+            let end = scroll.contentSize.height + inset.bottom - scroll.bounds.height
+            let place = web.convert(CGPoint(x: 0, y: top), to: scroll).y - inset.top
+            scroll.setContentOffset(CGPoint(x: 0, y: max(-inset.top, min(place, end))), animated: !UIAccessibility.isReduceMotionEnabled)
+        }
     }
 
     // MARK: Rating

@@ -51,6 +51,8 @@ actor SyncEngine {
         case outbox
         /// Delivery or read marks of own messages in the chat changed.
         case statuses(chatID: Int64)
+        /// The connection turned out to be another person's without `identify` or `logout`: the engine is empty.
+        case visitor
     }
 
     struct ChatPreview: Equatable, Sendable {
@@ -107,6 +109,8 @@ actor SyncEngine {
     private var channel: SyncChannel?
     /// Connection number. Work of a previous connection does not touch state after `await`.
     private var generation = 0
+    /// Grows only when the visitor changes, unlike `generation`: what must survive a drop is checked against it.
+    private var visitor = 0
     /// Non-`nil` while catch-up runs: live events wait here.
     private var buffer: [UpdateEnvelope]?
     private var listener: Task<Void, Never>?
@@ -124,6 +128,8 @@ actor SyncEngine {
     private var appContext = AppContext()
     private var firstChatID: Int64?
     private var createdChats: [UUID: Int64] = [:]
+    /// `chats.create` in flight on the current connection: a message and an attachment share one new conversation.
+    private var creating: [UUID: Task<Int64, Error>] = [:]
     private var pump: Task<Void, Never>?
     /// Shopify cart binding, section 14: the rule and requests are in `CartBinding.swift`.
     var cart = CartSync()
@@ -165,17 +171,23 @@ actor SyncEngine {
         isSynced = false
         statusRunner?.cancel()
         (statusRunner, statusQueue) = (nil, [])
+        creating = [:]
     }
 
     /// The visitor changed (`identify`, `logout`): another's state does not survive the change.
     func reset() {
         detach()
+        forget()
+    }
+
+    private func forget() {
+        visitor += 1
         ackTimers.values.forEach { $0.cancel() }
         (ackTimers, acked, pendingAcks) = ([:], [:], [:])
         (previews, timelines, readPts, serverUnread, freshForeign) = ([], [:], [:], [:], [:])
         (loaded, needsReload, orphans) = ([], [], [])
         (peerDelivered, peerRead) = ([:], [:])
-        (outbox, firstChatID, createdChats) = ([], nil, [:])
+        (outbox, firstChatID, createdChats, creating) = ([], nil, [:], [:])
         cart.forget()
         ownUserID = nil
         feed.yield(.chats)
@@ -201,13 +213,17 @@ actor SyncEngine {
 
     private func runCatchUp(_ channel: SyncChannel, _ generation: Int) async {
         do {
-            if ownUserID == nil {
-                let profile = try await call("users.profile", [:], generation)
-                guard let id = Reply.int((profile.fields["profile"] as? [String: Any])?["userId"]) else {
-                    throw SyncError.malformed(route: "users.profile")
-                }
-                ownUserID = id
+            // After every SETUP: the closure from `identify` may have returned another person's token. Then neither the
+            // previous one's conversations nor their unsent messages go to this connection.
+            let profile = try await call("users.profile", [:], generation)
+            guard let id = Reply.int((profile.fields["profile"] as? [String: Any])?["userId"]) else {
+                throw SyncError.malformed(route: "users.profile")
             }
+            if let ownUserID, ownUserID != id {
+                forget()
+                feed.yield(.visitor)
+            }
+            ownUserID = id
             try await loadPreviews(generation)
 
             // A drop: known chats catch up from their cursors.
@@ -494,7 +510,7 @@ actor SyncEngine {
 
     private func flushAck(_ chatID: Int64) async {
         guard !Task.isCancelled else { return }
-        let started = generation
+        let (started, connection) = (visitor, generation)
         ackTimers[chatID] = nil
         // Without a connection the range waits for the next catch-up.
         guard let channel, isSynced, let range = pendingAcks.removeValue(forKey: chatID) else { return }
@@ -507,8 +523,12 @@ actor SyncEngine {
         } catch RSocketError.remote {
             // A server refusal on a live connection is not fixed by retrying.
         } catch {
-            // Drop: retry is safe. Not after a reset: the range would go out on the next visitor's socket.
-            if started == generation { pendingAcks[chatID] = Self.hull(pendingAcks[chatID], range) }
+            // Drop: retry is safe. Not after a reset: the range would go out on the next visitor's socket. Nor after the
+            // server reset the chat: `acked` no longer covers the range then.
+            guard started == visitor, let done = acked[chatID], Self.hull(done, range) == done else { return }
+            pendingAcks[chatID] = Self.hull(pendingAcks[chatID], range)
+            // The next connection has already caught up: its catch-up did not see this range.
+            if connection != generation, isSynced { scheduleAck(chatID) }
         }
     }
 
@@ -749,8 +769,17 @@ actor SyncEngine {
             if let id = createdChats[key] { return id }
             // ponytail: `chats.create` has no idempotency key; a retry after a lost response creates
             // a second empty conversation. Fixed with a key on the backend, not here.
-            let id = try await created("chats.create", ["type": "USER"])
-            createdChats[key] = id
+            // A task of its own: cancelling one of those waiting does not fail the others.
+            let task = creating[key] ?? Task {
+                defer { if generation == self.generation { creating[key] = nil } }
+                let id = try await created("chats.create", ["type": "USER"])
+                createdChats[key] = id
+                return id
+            }
+            creating[key] = task
+            _ = try await task.value
+            // The visitor may have changed between the answer and this step: the chat is not theirs.
+            guard let id = createdChats[key] else { throw SyncError.offline }
             return id
         }
     }

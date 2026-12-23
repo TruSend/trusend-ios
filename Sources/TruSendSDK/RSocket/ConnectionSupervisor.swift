@@ -104,6 +104,8 @@ actor ConnectionSupervisor {
                 if !Task.isCancelled { set(.refused(refusal)) }
                 return
             } catch {
+                // `close()` interrupted the wait: the status is no longer this loop's to set.
+                if Task.isCancelled { return }
                 var retryAfter: TimeInterval?
                 if case APIError.rateLimited(let seconds) = error { retryAfter = seconds }
                 guard await pause(&attempt, atLeast: retryAfter ?? 0) else { return }

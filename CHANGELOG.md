@@ -21,7 +21,34 @@ Security and privacy review.
 - Files and images are loaded without cookies and without a disk cache; files of types a visitor
   cannot send are offered for sharing instead of the built-in preview
 - Fixed a crash when the device clock is behind the server
-- The privacy manifest declares the device ID
+- The privacy manifest declares the device ID, system boot time, email, phone number, name, photos or
+  videos and search history
+- A link that hides a phone number or mailbox behind the name of a site shows the real address
+- If the `identify` closure returns another user's token, the previous user's conversations, drafts
+  and unsent messages are dropped and never sent from the new account
+
+Fixes.
+
+- Crashes after the chat was closed: pull to refresh, a finished photo or file pick, an article or a
+  file that was still loading
+- The connection no longer stays open after a cancelled swipe back
+- A photo and a text sent together in a new conversation no longer end up in two conversations
+- Chat settings are refreshed when the chat is opened again; opening it on a slow network waits no
+  longer than the limit
+- The interface follows the language settings of the Portal
+- Messages already on screen are redrawn when the Portal settings arrive late (language, colors) or
+  the text size changes
+- The field of a form in the chat stays above the keyboard while it is being filled in
+- An `identify` closure that never returns no longer blocks the connection: the SDK stops waiting
+  after 120 seconds and asks again
+- A launch before the first unlock after a restart keeps the anonymous visitor, the push
+  installation and the stored answers
+- Delivery and read marks are sent again after a dropped connection or a refusal
+- Attachments: an expired link is renewed, an error page is never saved as the file, the tapped file
+  of an album is the one that opens, and files under "+N" are in the preview
+- Translation: messages that need none are not asked about again, edited ones are translated anew
+- Links to sections inside an article work
+- A hung network request no longer holds up sending messages, `identify` and `logout`
 
 ## 0.1.0
 

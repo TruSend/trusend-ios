@@ -8,12 +8,16 @@ import WebKit
 /// Help Center screen.
 final class ArticleSheet: UIViewController, WKNavigationDelegate {
     private let slug: String
-    private unowned let screen: ChatViewController
+    /// What the sheet needs of the chat, not the chat itself: an answer may arrive when both are already closed.
+    private let core: Core
+    private let strings: L10n
+    private let theme: ChatTheme
+    private var loading: Task<Void, Never>?
     private let spinner = UIActivityIndicatorView(style: .medium)
     private var body: UIView?
 
     init(slug: String, title: String, screen: ChatViewController) {
-        (self.slug, self.screen) = (slug, screen)
+        (self.slug, core, strings, theme) = (slug, screen.core, screen.strings, screen.theme)
         super.init(nibName: nil, bundle: nil)
         self.title = title
     }
@@ -21,27 +25,31 @@ final class ArticleSheet: UIViewController, WKNavigationDelegate {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
+    /// The load does not hold the sheet: however it is closed, the request ends with it.
+    deinit { loading?.cancel() }
+
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = DS.card
         view.tintColor = DS.ink
         navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .close, primaryAction: UIAction { [unowned self] _ in dismiss(animated: true) })
-        navigationItem.rightBarButtonItem?.accessibilityLabel = screen.strings("common.close")
-        spinner.accessibilityLabel = screen.strings("helpCenter.loading")
+        navigationItem.rightBarButtonItem?.accessibilityLabel = strings("common.close")
+        spinner.accessibilityLabel = strings("helpCenter.loading")
         load()
     }
 
     private func load() {
         show(spinner, centered: true)
         spinner.startAnimating()
-        Task {
-            do {
-                let article = try await screen.core.article(slug)
+        loading = Task { [weak self, core, slug] in
+            let article = try? await core.article(slug)
+            guard let self else { return }
+            if let article {
                 title = article.title
                 show(render(article.content, format: article.format), centered: false)
-            } catch {
-                let retry = UI.button(screen.strings("helpCenter.retry"), filled: false, theme: screen.theme) { [unowned self] in load() }
-                let text = UI.label(screen.strings("helpCenter.articleError"), .subheadline, color: DS.mutedInk, alignment: .center)
+            } else {
+                let retry = UI.button(strings("helpCenter.retry"), filled: false, theme: theme) { [unowned self] in load() }
+                let text = UI.label(strings("helpCenter.articleError"), .subheadline, color: DS.mutedInk, alignment: .center)
                 show(UI.stack(.vertical, spacing: 12, alignment: .center, [text, retry]), centered: true)
             }
         }
@@ -85,7 +93,7 @@ final class ArticleSheet: UIViewController, WKNavigationDelegate {
         let text = format == "SLATE_JSON" ? Slate.plainText(content) : content
         let rendered = Markdown.render(text, font: UI.font(.callout), color: DS.ink, link: DS.ink)
         let view = LinkTextView(rendered, linkColor: DS.ink)
-        view.onLink = { [unowned screen] in screen.open($0) }
+        view.onLink = { [core] in core.open($0) }
         view.selectsFreely = true
         view.isScrollEnabled = true
         view.alwaysBounceVertical = true
@@ -96,10 +104,9 @@ final class ArticleSheet: UIViewController, WKNavigationDelegate {
     /// A link in an article goes to the app's link handler instead of opening inside the sheet.
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
         // The sheet loads nothing but the article itself: a redirect from the markup does not lead to a foreign page.
-        guard action.navigationType == .linkActivated, let url = action.request.url else {
-            return action.request.url?.scheme == "about" ? .allow : .cancel
-        }
-        screen.open(url)
+        let isLink = action.navigationType == .linkActivated
+        if ArticleNavigation.allows(action.request.url, isLink: isLink) { return .allow }
+        if isLink, let url = action.request.url { core.open(url) }
         return .cancel
     }
 }

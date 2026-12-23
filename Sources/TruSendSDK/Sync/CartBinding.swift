@@ -145,6 +145,8 @@ struct CartAdd: Equatable, Sendable {
 /// The binding and its requests in `SyncEngine`.
 struct CartSync {
     var binding = CartBinding()
+    /// Adds made during a run: their reports need the binding it ends with.
+    var added: [CartAdd] = []
     /// Add reports not delivered yet: request bodies as built, with the same `eventId`.
     var reports: [Data] = []
     var run: Task<Void, Never>?
@@ -155,7 +157,7 @@ struct CartSync {
     /// The visitor changed: the anchor, binding and undelivered reports belong to the previous one.
     mutating func forget() {
         binding.forget()
-        reports = []
+        (added, reports) = ([], [])
     }
 }
 
@@ -179,6 +181,11 @@ extension SyncEngine {
             repeat {
                 cart.again = false
                 await runCartSync()
+                // Only when no other run is due: that one may still bind a new cart.
+                if !cart.again, !cart.added.isEmpty {
+                    queueAddReports()
+                    cart.again = true
+                }
             } while cart.again
             cart.run = nil
         }
@@ -188,14 +195,22 @@ extension SyncEngine {
 
     /// The app's handler added a product from a card. The report goes as the first step of reconciliation,
     /// which follows right after.
-    func cartAdded(_ add: CartAdd) async {
+    func cartAdded(_ add: CartAdd) {
+        cart.added.append(add)
         // The app could have named a new cart right from the handler: its binding is already in flight, and the report
-        // needs it.
-        await cart.run?.value
-        if let body = cart.binding.report(add), let data = try? JSONSerialization.data(withJSONObject: body) {
-            cart.reports.append(data)
-        }
+        // needs it. The run takes the add when it is done; waiting for it here would hold the core's command queue.
+        guard cart.run == nil else { return }
+        queueAddReports()
         syncCart()
+    }
+
+    private func queueAddReports() {
+        for add in cart.added {
+            if let body = cart.binding.report(add), let data = try? JSONSerialization.data(withJSONObject: body) {
+                cart.reports.append(data)
+            }
+        }
+        cart.added = []
     }
 
     private func runCartSync() async {
