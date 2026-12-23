@@ -22,7 +22,7 @@ Or in `Package.swift`:
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/TruSend/trusend-ios", from: "0.1.0"),
+    .package(url: "https://github.com/TruSend/trusend-ios", from: "0.1.1"),
 ],
 targets: [
     .target(name: "YourApp", dependencies: [.product(name: "TruSendSDK", package: "trusend-ios")]),
@@ -255,7 +255,8 @@ The anonymous visitor ID is stored in the Keychain, and only with consent. Also 
 `UserDefaults` keeps the choice of the message sound and of translation, the record of proactive
 messages shown, the fact that the visitor had a conversation, and which AI answers were rated. The
 consent decision itself is always kept. The installation ID is stored in the Keychain in any case, see
-[Push notifications](#push-notifications). What the SDK keeps is kept per `appId`, except the sound choice. This is declared
+[Push notifications](#push-notifications). The Keychain also holds a mark with no data about the
+visitor, which the SDK never erases: it tells a device that is still locked from an empty Keychain. What the SDK keeps is kept per `appId`, except the sound choice. This is declared
 in the bundled privacy manifest.
 
 Photos from the gallery and the camera, and JPEG, HEIC and TIFF photos picked in Files, are sent
