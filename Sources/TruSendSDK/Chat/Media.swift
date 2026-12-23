@@ -29,6 +29,9 @@ final class MediaStore {
 
     init(core: Core) { self.core = core }
 
+    /// The visitor changed: download links and files of the previous one are not offered to the next.
+    func forget() { (items, unavailable, files) = ([:], [], [:]) }
+
     /// `nil`: still loading or unavailable; loading starts by itself.
     func info(_ id: Int64) -> MediaInfo? {
         if let item = items[id] { return item }

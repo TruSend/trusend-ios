@@ -78,6 +78,7 @@ final class Core {
         verdicts = AnswerVerdicts(stored: auth.preferences.string(for: Self.verdictsKey))
         triggers = TriggerEngine(appID: appID, api: api, auth: auth, log: log)
         triggers.onLoad = { [weak self] in self?.onChange?() }
+        Self.purgeVisitorFiles()
 
         tasks = [
             Task { for await command in queue { await command() } },
@@ -266,12 +267,28 @@ final class Core {
     /// reconciliation.
     private func forgetVisitorInput() {
         (drafts, answeredForms) = ([:], [])
+        Self.purgeVisitorFiles()
         // Translations are the previous visitor's texts. The "translate or not" answer stays: it is a device setting.
         translation.texts = [:]
         visitorEpoch += 1
         device.visitorChanged()
         cancelReconciliation()
     }
+
+    /// Attachments the previous visitor opened or picked, and the images of their conversation, do not stay on the
+    /// device for the next one. Also runs at start: the temporary folder outlives the app process.
+    private static func purgeVisitorFiles() {
+        for folder in ["trusend-media", "trusend-upload"] {
+            try? FileManager.default.removeItem(at: FileManager.default.temporaryDirectory.appendingPathComponent(folder))
+        }
+        #if canImport(UIKit)
+        ImageLoader.shared.clear()
+        #endif
+    }
+
+    /// The engine is empty from here on. A screen that read it between the switch and this moment got the previous
+    /// visitor's conversations: the second step makes it drop them.
+    private func engineForgot() { visitorEpoch += 1 }
 
     func identify(_ provider: @escaping TokenProvider) {
         forgetVisitorInput()
@@ -280,6 +297,7 @@ final class Core {
             // anonymous.
             await supervisor.close()
             await engine.reset()
+            await self?.engineForgot()
             await auth.identify(provider)
             await self?.forgetReconciliation(conversation: false)
             await self?.triggers.visitorChanged(forget: false)
@@ -296,6 +314,7 @@ final class Core {
         enqueue { [weak self, supervisor, engine, auth] in
             await supervisor.close()
             await engine.reset()
+            await self?.engineForgot()
             await auth.logout()
             // The installation is removed on the server before the new socket: its registration binds it to the next
             // visitor.

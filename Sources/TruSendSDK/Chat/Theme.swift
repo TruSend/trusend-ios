@@ -118,16 +118,23 @@ final class ImageLoader {
     static let shared = ImageLoader()
 
     private let session: URLSession
+    private let cache = URLCache(memoryCapacity: 16 << 20, diskCapacity: 128 << 20)
     private let memory = NSCache<NSURL, UIImage>()
 
     private init() {
         let configuration = URLSessionConfiguration.default
-        configuration.urlCache = URLCache(memoryCapacity: 16 << 20, diskCapacity: 128 << 20)
+        configuration.urlCache = cache
         configuration.httpCookieStorage = nil
         session = URLSession(configuration: configuration)
     }
 
     func cached(_ url: URL) -> UIImage? { memory.object(forKey: url as NSURL) }
+
+    /// The visitor changed: the photos of the previous conversation leave memory and disk.
+    func clear() {
+        cache.removeAllCachedResponses()
+        memory.removeAllObjects()
+    }
 
     func image(_ url: URL) async -> UIImage? {
         if let image = cached(url) { return image }

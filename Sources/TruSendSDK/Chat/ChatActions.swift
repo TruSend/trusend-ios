@@ -29,6 +29,8 @@ extension ChatViewController {
                 changeBatch(id) { batch in batch.items.indices.forEach { if batch.items[$0].mediaID == nil { batch.items[$0].failed = true } } }
                 return
             }
+            // The visitor changed while the chat was being created: the batch is gone, nothing is uploaded.
+            guard uploads.contains(where: { $0.id == id }) else { return }
             if chatID == nil {
                 chatID = chat
                 reload()
@@ -72,6 +74,7 @@ extension ChatViewController {
             }
             let (_, response) = try await URLSession.shared.upload(for: request, fromFile: attachment.fileURL, delegate: progress)
             guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { throw SyncError.offline }
+            guard uploads.contains(where: { $0.id == id }) else { return }
             var confirm: [String: Any] = ["mediaId": mediaID]
             if let tag = http.value(forHTTPHeaderField: "ETag") { confirm["s3ETag"] = tag.trimmingCharacters(in: CharacterSet(charactersIn: "\"")) }
             if attachment.isImage, let image = UIImage(contentsOfFile: attachment.fileURL.path) {

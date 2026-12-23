@@ -475,6 +475,7 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate {
         Task {
             repeat {
                 reloadAgain = false
+                if visitorEpoch != core.visitorEpoch { forgetVisitor() }
                 let engine = core.engine
                 var fresh = await engine.screenState(chat: chatID)
                 if destination == nil, fresh.isSynced {
@@ -493,6 +494,12 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate {
                     try? await engine.loadEarlier(chatID)
                 }
                 if chatID != nil { fresh = await engine.screenState(chat: chatID) }
+                // The visitor changed while the state was being read: it is the previous person's, the next pass
+                // starts clean.
+                if visitorEpoch != core.visitorEpoch {
+                    reloadAgain = true
+                    continue
+                }
                 apply(fresh)
             } while reloadAgain
             reloading = false
@@ -510,14 +517,29 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate {
         if let destination, let draft = core.drafts[destination], composer.text.isEmpty { composer.text = draft }
     }
 
+    /// The visitor changed with the screen open: what the previous person typed, picked or saw does not go to the
+    /// next one, and the conversation is chosen again.
+    private func forgetVisitor() {
+        visitorEpoch = core.visitorEpoch
+        composer.text = ""
+        setReply(nil)
+        (pending, uploads) = ([], [])
+        composer.setAttachments([])
+        (destination, chatID, pushedChatID, opened, startedHere) = (nil, nil, nil, false, false)
+        (forms, collectAnswered, transcript, transcriptLoadedFor) = ([:], false, TranscriptState(), nil)
+        transcriptRefresh?.cancel()
+        (live, liveShown, typing, expanded, tail, localReactions) = (nil, nil, [:], [], nil, [:])
+        (opener, openerAsked, openerEngaged, proactive) = (nil, false, false, nil)
+        translations.forEach { $0.cancel() }
+        (offersTranslation, translating, translationMarks) = (false, [], [])
+        (unreadAfter, unreadCaptured, lastKnownPts, readSent, newBelow) = (nil, false, 0, 0, 0)
+        // No "typing stopped" for the previous conversation over the next visitor's socket.
+        typingIdle?.cancel()
+        lastTypingSent = .distantPast
+        media.forget()
+    }
+
     private func apply(_ fresh: SyncEngine.ScreenState) {
-        if visitorEpoch != core.visitorEpoch {
-            // The visitor changed with the screen open: what the previous person typed does not go to the next one.
-            visitorEpoch = core.visitorEpoch
-            offersTranslation = false
-            composer.text = ""
-            setReply(nil)
-        }
         state = fresh
         if core.config != shownConfig { applyConfig() }
         feed = ChatFeed(events: fresh.events, ownID: fresh.ownUserID)
