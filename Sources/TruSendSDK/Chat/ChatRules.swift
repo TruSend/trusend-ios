@@ -391,8 +391,20 @@ enum LinkLabel {
     private static let direction: ClosedRange<Unicode.Scalar> = "\u{202A}"..."\u{202E}"
     private static let isolates: ClosedRange<Unicode.Scalar> = "\u{2066}"..."\u{2069}"
 
+    static func turnsText(_ scalar: Unicode.Scalar) -> Bool { direction.contains(scalar) || isolates.contains(scalar) }
+
     static func plain(_ label: String) -> String {
-        String(String.UnicodeScalarView(label.unicodeScalars.filter { !direction.contains($0) && !isolates.contains($0) }))
+        String(String.UnicodeScalarView(label.unicodeScalars.filter { !turnsText($0) }))
+    }
+
+    /// The link text as it reads on screen: with what stands right against it on both sides, up to a space.
+    /// `[yourbank](…).com` reads as one name though only half of it is the link.
+    static func reach(of link: NSRange, in text: NSString) -> NSRange {
+        var (start, end) = (link.location, NSMaxRange(link))
+        func solid(_ index: Int) -> Bool { Unicode.Scalar(text.character(at: index)).map { !$0.properties.isWhitespace } ?? true }
+        while start > 0, solid(start - 1) { start -= 1 }
+        while end < text.length, solid(end) { end += 1 }
+        return NSRange(location: start, length: end - start)
     }
 
     /// ` (real.site)` when the text names another site, or the address hides its site behind a name before `@`;

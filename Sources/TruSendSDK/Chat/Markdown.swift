@@ -86,16 +86,30 @@ enum Markdown {
                 }
             }
             if intent.contains(.strikethrough) { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
-            var piece = String(parsed[run.range].characters)
             if let url = run.link, ["http", "https", "mailto", "tel"].contains(url.scheme?.lowercased() ?? "") {
                 attributes[.link] = url
                 attributes[.foregroundColor] = link
                 attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue
-                piece = LinkLabel.plain(piece)
             }
-            out.append(NSAttributedString(string: piece, attributes: attributes))
+            out.append(NSAttributedString(string: String(parsed[run.range].characters), attributes: attributes))
         }
         linkBareURLs(in: out, link)
+        // A direction control reverses how an address reads even from outside the link: a line with a link keeps
+        // none. Lines without links keep theirs, right-to-left text may need them.
+        var linked = false
+        out.enumerateAttribute(.link, in: NSRange(location: 0, length: out.length)) { value, _, stop in
+            guard value != nil else { return }
+            linked = true
+            stop.pointee = true
+        }
+        if linked {
+            let string = out.string as NSString
+            for index in stride(from: string.length - 1, through: 0, by: -1) {
+                if Unicode.Scalar(string.character(at: index)).map(LinkLabel.turnsText) == true {
+                    out.deleteCharacters(in: NSRange(location: index, length: 1))
+                }
+            }
+        }
         exposeTargets(in: out)
         return out
     }
@@ -113,9 +127,15 @@ enum Markdown {
             }
         }
         for group in groups.reversed() {
-            guard let note = LinkLabel.disguise(text.attributedSubstring(from: group.range).string, group.urls) else { continue }
-            let end = NSMaxRange(group.range)
-            text.insert(NSAttributedString(string: note, attributes: text.attributes(at: end - 1, effectiveRange: nil)), at: end)
+            // Checked alone, then with the plain text that touches it: a name may be finished outside the link.
+            var (seen, note) = (group.range, LinkLabel.disguise(text.attributedSubstring(from: group.range).string, group.urls))
+            if note == nil {
+                seen = LinkLabel.reach(of: group.range, in: text.string as NSString)
+                note = LinkLabel.disguise(text.attributedSubstring(from: seen).string, group.urls)
+            }
+            guard let note else { continue }
+            let attributes = text.attributes(at: NSMaxRange(group.range) - 1, effectiveRange: nil)
+            text.insert(NSAttributedString(string: note, attributes: attributes), at: NSMaxRange(seen))
         }
     }
 

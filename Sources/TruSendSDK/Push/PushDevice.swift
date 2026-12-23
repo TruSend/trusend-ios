@@ -135,7 +135,8 @@ final class PushDevice {
         guard !flushing else { return }
         flushing = true
         defer { flushing = false }
-        for installation in leaving {
+        // The list is read again at every step: a logout during a request adds to it, and its own call returned above.
+        while let installation = leaving.first {
             let sent = await post(nil, installation)
             // No answer: the rest would wait just as long, the next occasion retries them all.
             if sent == .later { return log(.info, "push device not unlinked: request failed, will retry") }
@@ -160,7 +161,11 @@ final class PushDevice {
         do {
             try await api.deviceUpdate(appID: appID, installationID: installation, token: token)
             return .done
-        } catch APIError.refused {
+        } catch APIError.refused(status: 400, reason: _, message: _) {
+            // The contract's only final answer: the request itself is malformed. Any other 4xx comes from the edge
+            // in front of the server and says nothing about the installation, so it is retried.
+            // ponytail: an edge that refuses for good keeps the entry and the counter from notifications off; cap
+            // the retries if that is ever seen.
             return .refused
         } catch {
             return .later

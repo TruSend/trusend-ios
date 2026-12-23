@@ -18,10 +18,13 @@ final class ArticleViewController: HomeScreen, WKNavigationDelegate, UITextViewD
     private let feedback = UI.stack(.vertical, spacing: 10, alignment: .leading, [])
     private let comment = UITextView()
     private let commentHint = UILabel()
+    /// `Core.inputEpoch` the rating block belongs to: the second step of a visitor change does not clear what the
+    /// next person has already entered.
+    private var owner: Int
 
     init(_ core: Core, slug: String, title: String? = nil, body: HelpArticleBody? = nil) {
         self.slug = slug
-        preloaded = body
+        (preloaded, owner) = (body, core.inputEpoch)
         super.init(core)
         self.title = title
     }
@@ -188,15 +191,24 @@ final class ArticleViewController: HomeScreen, WKNavigationDelegate, UITextViewD
         textView.text.utf16.count - range.length + text.utf16.count <= HelpLimits.comment
     }
 
+    /// The rating and the unsent comment are the previous person's.
+    override func forgetVisitor() {
+        guard owner != core.inputEpoch else { return }
+        (owner, vote, commentSent, feedbackFailed, comment.text) = (core.inputEpoch, nil, false, false, "")
+        if isViewLoaded { renderFeedback() }
+    }
+
     private func send(helpful: Bool, comment text: String?) {
         // The rating shows at once. On network failure it is removed and a failure mark appears: it can be set again.
         (vote, feedbackFailed) = (helpful, false)
         if text != nil { commentSent = true }
         renderFeedback()
-        Task {
+        Task { [visitor = owner] in
             do {
                 try await core.api.articleFeedback(appID: core.appID, slug: slug, helpful: helpful, comment: text, visitorID: await core.feedbackVisitor)
             } catch {
+                // The failure belongs to whoever rated: the next person's block stays as they left it.
+                guard visitor == owner else { return }
                 feedbackFailed = true
                 if text == nil { vote = nil } else { commentSent = false }
                 renderFeedback()
