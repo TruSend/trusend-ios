@@ -273,6 +273,8 @@ final class Core {
         visitorEpoch += 1
         device.visitorChanged()
         cancelReconciliation()
+        // An open screen forgets the previous visitor in the same step, not on the next event from the socket.
+        onChange?()
     }
 
     /// Attachments the previous visitor opened or picked, and the images of their conversation, do not stay on the
@@ -288,7 +290,12 @@ final class Core {
 
     /// The engine is empty from here on. A screen that read it between the switch and this moment got the previous
     /// visitor's conversations: the second step makes it drop them.
-    private func engineForgot() { visitorEpoch += 1 }
+    private func engineForgot() {
+        visitorEpoch += 1
+        // Loads that were still running at the first step have finished or been cancelled by now.
+        Self.purgeVisitorFiles()
+        onChange?()
+    }
 
     func identify(_ provider: @escaping TokenProvider) {
         forgetVisitorInput()

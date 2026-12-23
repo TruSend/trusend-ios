@@ -1,4 +1,5 @@
 #if canImport(UIKit)
+import PhotosUI
 import QuickLook
 import UIKit
 
@@ -29,8 +30,8 @@ extension ChatViewController {
                 changeBatch(id) { batch in batch.items.indices.forEach { if batch.items[$0].mediaID == nil { batch.items[$0].failed = true } } }
                 return
             }
-            // The visitor changed while the chat was being created: the batch is gone, nothing is uploaded.
-            guard uploads.contains(where: { $0.id == id }) else { return }
+            // The visitor changed while the chat was being created: nothing is uploaded.
+            guard isCurrent(id) else { return }
             if chatID == nil {
                 chatID = chat
                 reload()
@@ -44,6 +45,12 @@ extension ChatViewController {
             }
             await finishUpload(id, chat)
         }
+    }
+
+    /// The batch still belongs to the visitor the app is serving. False from the moment the visitor changes, also
+    /// for a screen that is off screen and has not forgotten the previous one yet.
+    private func isCurrent(_ id: UUID) -> Bool {
+        visitorEpoch == core.visitorEpoch && uploads.contains { $0.id == id }
     }
 
     private func changeBatch(_ id: UUID, _ change: (inout UploadBatch) -> Void) {
@@ -62,6 +69,7 @@ extension ChatViewController {
             guard let mediaID = prepared.int("mediaId"), mediaID > 0, let target = prepared.string("uploadUrl").flatMap(URL.init) else {
                 throw SyncError.malformed(route: "media.upload.prepare")
             }
+            guard isCurrent(id) else { return }
             var request = URLRequest(url: target)
             request.httpMethod = "PUT"
             request.setValue(attachment.mime, forHTTPHeaderField: "Content-Type")
@@ -74,7 +82,7 @@ extension ChatViewController {
             }
             let (_, response) = try await URLSession.shared.upload(for: request, fromFile: attachment.fileURL, delegate: progress)
             guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { throw SyncError.offline }
-            guard uploads.contains(where: { $0.id == id }) else { return }
+            guard isCurrent(id) else { return }
             var confirm: [String: Any] = ["mediaId": mediaID]
             if let tag = http.value(forHTTPHeaderField: "ETag") { confirm["s3ETag"] = tag.trimmingCharacters(in: CharacterSet(charactersIn: "\"")) }
             if attachment.isImage, let image = UIImage(contentsOfFile: attachment.fileURL.path) {
@@ -90,7 +98,7 @@ extension ChatViewController {
 
     /// All files are on the server: one goes as a regular message, several as an album.
     private func finishUpload(_ id: UUID, _ chat: Int64) async {
-        guard let batch = uploads.first(where: { $0.id == id }), batch.items.allSatisfy({ $0.mediaID != nil }) else { return }
+        guard isCurrent(id), let batch = uploads.first(where: { $0.id == id }), batch.items.allSatisfy({ $0.mediaID != nil }) else { return }
         let ids = batch.items.compactMap(\.mediaID)
         if ids.count == 1 {
             post(batch.caption, to: .chat(chat), replyTo: batch.replyTo, mediaID: ids[0], proactive: batch.proactive)
@@ -121,7 +129,7 @@ extension ChatViewController {
     }
 
     func openMedia(_ ids: [Int64], at index: Int) {
-        Task {
+        Task { [epoch = core.visitorEpoch] in
             var files: [URL] = []
             var start = 0
             for (position, id) in ids.enumerated() {
@@ -129,6 +137,8 @@ extension ChatViewController {
                 if position == index { start = files.count }
                 files.append(file)
             }
+            // The visitor changed during the download: the previous person's file is not shown.
+            guard epoch == core.visitorEpoch else { return }
             guard !files.isEmpty, presentedViewController == nil else {
                 if files.isEmpty { composerNotice = strings("message.downloadFailed") }
                 return
@@ -140,6 +150,16 @@ extension ChatViewController {
             viewer.currentPreviewItemIndex = start
             present(viewer, animated: true)
         }
+    }
+
+    /// The visitor changed: the previous person's open file and a picker with their photos do not stay on screen.
+    /// Only what the SDK presented itself: an embedded screen may sit under the app's own sheet.
+    func dismissVisitorSheets() {
+        preview = nil
+        picker.generation += 1
+        guard let shown = presentedViewController, shown is QLPreviewController || shown is PHPickerViewController
+            || shown is UIImagePickerController || shown is UIDocumentPickerViewController else { return }
+        shown.dismiss(animated: false)
     }
 
     // MARK: Messages

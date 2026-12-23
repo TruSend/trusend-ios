@@ -95,7 +95,7 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate {
     private var arriving = false
     private var arrivalEnd: DispatchWorkItem?
     /// The visitor under whom the screen read the draft (`Core.visitorEpoch`).
-    private lazy var visitorEpoch = core.visitorEpoch
+    private(set) lazy var visitorEpoch = core.visitorEpoch
     /// The feed height toward whose bottom the scroll is now heading, and a flag that we are redirecting it.
     private var glideHeight: CGFloat = 0
     private var retargeting = false
@@ -470,12 +470,14 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate {
     // MARK: State from the core
 
     func reload() {
+        // In the same step as the visitor change: nothing can be sent from the previous person's screen after it.
+        if visitorEpoch != core.visitorEpoch { forgetVisitor() }
         guard !reloading else { return reloadAgain = true }
         reloading = true
         Task {
             repeat {
                 reloadAgain = false
-                if visitorEpoch != core.visitorEpoch { forgetVisitor() }
+                let epoch = core.visitorEpoch
                 let engine = core.engine
                 var fresh = await engine.screenState(chat: chatID)
                 if destination == nil, fresh.isSynced {
@@ -494,9 +496,10 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate {
                     try? await engine.loadEarlier(chatID)
                 }
                 if chatID != nil { fresh = await engine.screenState(chat: chatID) }
-                // The visitor changed while the state was being read: it is the previous person's, the next pass
-                // starts clean.
-                if visitorEpoch != core.visitorEpoch {
+                // The visitor changed while the state was being read: it is the previous person's, and so is the
+                // conversation this pass may have picked. The next pass starts clean.
+                if epoch != core.visitorEpoch {
+                    forgetVisitor()
                     reloadAgain = true
                     continue
                 }
@@ -537,6 +540,7 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate {
         typingIdle?.cancel()
         lastTypingSent = .distantPast
         media.forget()
+        dismissVisitorSheets()
     }
 
     private func apply(_ fresh: SyncEngine.ScreenState) {

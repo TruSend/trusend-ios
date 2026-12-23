@@ -120,6 +120,8 @@ final class ImageLoader {
     private let session: URLSession
     private let cache = URLCache(memoryCapacity: 16 << 20, diskCapacity: 128 << 20)
     private let memory = NSCache<NSURL, UIImage>()
+    /// Grows on `clear`: an image that was on its way for the previous visitor is not kept.
+    private var generation = 0
 
     private init() {
         let configuration = URLSessionConfiguration.default
@@ -132,15 +134,24 @@ final class ImageLoader {
 
     /// The visitor changed: the photos of the previous conversation leave memory and disk.
     func clear() {
+        generation += 1
         cache.removeAllCachedResponses()
         memory.removeAllObjects()
+        // A request still in flight would write its response to disk after the purge: it is cancelled, and the disk
+        // is emptied once more after that.
+        session.getAllTasks { [cache] tasks in
+            tasks.forEach { $0.cancel() }
+            cache.removeAllCachedResponses()
+        }
     }
 
     func image(_ url: URL) async -> UIImage? {
         if let image = cached(url) { return image }
+        let started = generation
         guard let (data, _) = try? await session.data(from: url), let image = UIImage(data: data) else { return nil }
         // Decoding off the main thread: otherwise a large photo makes scrolling stutter.
         let ready = await image.byPreparingForDisplay() ?? image
+        guard started == generation else { return nil }
         memory.setObject(ready, forKey: url as NSURL)
         return ready
     }

@@ -45,8 +45,11 @@ final class MediaStore {
         loading.insert(id)
         Task {
             defer { loading.remove(id); onChange?(id) }
-            guard let reply = try? await core.call("media.download", ["mediaId": id]),
-                  let url = reply.string("downloadUrl").flatMap(URL.init) else {
+            let epoch = core.visitorEpoch
+            let reply = try? await core.call("media.download", ["mediaId": id])
+            // The visitor changed while the link was on its way: it leads to the previous person's file.
+            guard epoch == core.visitorEpoch else { return }
+            guard let reply, let url = reply.string("downloadUrl").flatMap(URL.init) else {
                 // A dropped connection does not make a file unavailable forever: the next row display asks again.
                 if core.status == .open { unavailable.insert(id) }
                 return
@@ -60,7 +63,13 @@ final class MediaStore {
     /// The file on disk for the system preview. Stays in the temporary folder until the app is closed.
     func localFile(_ id: Int64) async -> URL? {
         if let file = files[id], FileManager.default.fileExists(atPath: file.path) { return file }
+        let epoch = core.visitorEpoch
         guard let info = items[id], let (downloaded, _) = try? await URLSession.shared.download(from: info.url) else { return nil }
+        // The visitor changed during the download: the file does not land in the folder that was just emptied.
+        guard epoch == core.visitorEpoch else {
+            try? FileManager.default.removeItem(at: downloaded)
+            return nil
+        }
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("trusend-media/\(id)", isDirectory: true)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         // The file name comes from the server: only the last component, so the path cannot leave the folder.
@@ -232,6 +241,16 @@ enum Attachments {
 @MainActor
 final class AttachmentPicker: NSObject, PHPickerViewControllerDelegate, UIImagePickerControllerDelegate, UINavigationControllerDelegate, UIDocumentPickerDelegate {
     var onPick: (([URL]) -> Void)?
+    /// Grows when the visitor changes: a pick that was still loading for the previous one is dropped.
+    var generation = 0
+
+    /// Files of a finished pick go to the screen, unless the visitor changed while they were loading.
+    private func deliver(_ files: [URL], pickedAt started: Int) {
+        guard started == generation else {
+            return files.forEach { try? FileManager.default.removeItem(at: $0.deletingLastPathComponent()) }
+        }
+        onPick?(files)
+    }
 
     func menu(strings: L10n, from host: UIViewController, room: Int) -> UIMenu {
         var actions: [UIAction] = []
@@ -265,10 +284,10 @@ final class AttachmentPicker: NSObject, PHPickerViewControllerDelegate, UIImageP
 
     /// Images from the system "Paste" menu.
     func take(_ providers: [NSItemProvider]) {
-        Task {
+        Task { [started = generation] in
             var files: [URL] = []
             for provider in providers { if let file = await Self.image(from: provider) { files.append(file) } }
-            onPick?(files)
+            deliver(files, pickedAt: started)
         }
     }
 
@@ -291,14 +310,14 @@ final class AttachmentPicker: NSObject, PHPickerViewControllerDelegate, UIImageP
     func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
         picker.dismiss(animated: true)
         let providers = results.map(\.itemProvider)
-        Task {
+        Task { [started = generation] in
             var files: [URL] = []
             for provider in providers {
                 let file = provider.hasItemConformingToTypeIdentifier(UTType.movie.identifier)
                     ? await Self.video(from: provider) : await Self.image(from: provider)
                 if let file { files.append(file) }
             }
-            onPick?(files)
+            deliver(files, pickedAt: started)
         }
     }
 
