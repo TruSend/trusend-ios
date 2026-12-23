@@ -1,0 +1,222 @@
+# TruSend iOS SDK
+
+Native customer support chat for iOS apps: the TruSend AI agent and your team in one conversation,
+with a Help Center, attachments and push notifications. The interface is native UIKit, not a web
+view.
+
+- iOS 15 or later
+- Xcode 16 or later (Swift 6 toolchain)
+- No third-party dependencies
+- 30 interface languages, light and dark themes
+- Ships a privacy manifest (`PrivacyInfo.xcprivacy`); the SDK does no tracking
+
+## Installation
+
+In Xcode choose **File → Add Package Dependencies…** and enter:
+
+```
+https://github.com/TruSend/trusend-ios
+```
+
+Or in `Package.swift`:
+
+```swift
+dependencies: [
+    .package(url: "https://github.com/TruSend/trusend-ios", from: "0.1.0"),
+],
+targets: [
+    .target(name: "YourApp", dependencies: [.product(name: "TruSendSDK", package: "trusend-ios")]),
+]
+```
+
+## Before you start
+
+1. Take your **App ID** from the TruSend Portal: **Settings → Messenger Nerv → Install**.
+2. Allow your app on the same tab under **Allowed Domains**. An app is identified by a host
+   built from its bundle ID: `<bundle id>.apps.trusend.ai`, lowercased. For `com.acme.Shop` add
+   `com.acme.shop.apps.trusend.ai`. Characters other than letters, digits, dots and hyphens become
+   hyphens.
+3. Add usage descriptions to your `Info.plist`:
+   - `NSCameraUsageDescription` — without it the attachment menu has no Camera item
+   - `NSPhotoLibraryAddUsageDescription` — needed for "Save Image" in the image viewer
+
+   Picking photos uses the system picker and asks for no permission.
+
+## Quick start
+
+```swift
+import TruSendSDK
+
+// Once at app launch. Makes no network requests until the chat is opened.
+TruSend.configure(appId: "your-app-id")
+
+// From a button in your app.
+TruSend.present(from: viewController)
+```
+
+`present` opens Home: a new conversation, the list of conversations and the Help Center. To embed
+the chat screen into your own navigation, use `TruSend.makeChatViewController()`.
+
+In SwiftUI:
+
+```swift
+Button("Contact support") {
+    let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+    if let root = scene?.keyWindow?.rootViewController { TruSend.present(from: root) }
+}
+```
+
+All calls are made from the main thread.
+
+## Signed-in users
+
+Without `identify` the visitor is anonymous. When a user signs in to your app, pass a closure that
+returns a token issued by **your backend**. The SDK calls it again before the token expires.
+
+```swift
+TruSend.identify {
+    try await yourBackend.fetchSupportToken()
+}
+
+// When the user signs out:
+TruSend.logout()
+```
+
+The token is the same JWT your backend issues for the TruSend web widget: HS256, signed with your
+organization secret, with the claims `app_id`, `sub` (your user ID), `exp` (at most 24 hours ahead)
+and `iat` (not older than an hour). Never sign tokens in the app: the secret must stay on your
+server.
+
+With storage consent given, conversations started anonymously are attached to the user at the first
+`identify`.
+
+## Unread counter
+
+```swift
+TruSend.onUnreadCountChange = { count in
+    supportButton.badge = count
+}
+let current = TruSend.unreadCount
+```
+
+## Push notifications
+
+The SDK works with APNs device tokens directly. Your app stays in control: it asks for the
+notification permission, registers for remote notifications and owns the
+`UNUserNotificationCenter` delegate.
+
+```swift
+final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
+    func application(_ application: UIApplication,
+                     didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        TruSend.configure(appId: "your-app-id")
+        // Before launch finishes, or the tap that launched the app is lost.
+        UNUserNotificationCenter.current().delegate = self
+        application.registerForRemoteNotifications()
+        return true
+    }
+
+    func application(_ application: UIApplication,
+                     didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
+        TruSend.setPushToken(deviceToken)
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+                                withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        let userInfo = notification.request.content.userInfo
+        if TruSend.isTruSendPush(userInfo) { TruSend.handlePushReceived(userInfo) }
+        completionHandler([.banner, .list, .sound])
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+                                withCompletionHandler completionHandler: @escaping () -> Void) {
+        let userInfo = response.notification.request.content.userInfo
+        DispatchQueue.main.async {
+            let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+            if TruSend.isTruSendPush(userInfo), let root = scene?.keyWindow?.rootViewController {
+                TruSend.handlePushTap(userInfo, from: root)
+            }
+        }
+        completionHandler()
+    }
+}
+```
+
+In the Swift 6 language mode declare the conformance as
+`@preconcurrency UNUserNotificationCenterDelegate`.
+
+What you need:
+
+- The **Push Notifications** capability on your app target
+- An APNs key (`.p8`) with its Key ID and Team ID, connected to your TruSend organization for
+  your bundle ID
+
+Notifications that are not from TruSend are never touched by the SDK. No notification extension is
+required.
+
+## App context
+
+Tell the agent which screen the visitor is writing from:
+
+```swift
+TruSend.setScreen("Checkout")
+```
+
+## Links
+
+By default links from the chat open in the browser. To route them inside your app:
+
+```swift
+TruSend.onOpenURL = { url in
+    await router.open(url)   // return true if your app handled the link
+}
+```
+
+## Cart
+
+Product cards in the chat show an "Add to cart" button when you provide a handler:
+
+```swift
+TruSend.onAddToCart = { item in
+    await cart.add(variant: item.variantId, quantity: item.quantity) ? .added : .failed()
+}
+```
+
+If your app uses a Shopify cart of the store connected to your organization, pass its identifier
+after every cart change so that answers reflect its real contents:
+
+```swift
+TruSend.setShopifyCart(cart.id)   // nil when there is no cart
+```
+
+## Storage consent
+
+Until consent is given, the SDK keeps the visitor only in memory: after an app relaunch an
+anonymous visitor starts from scratch. If consent is enabled for your organization, the SDK asks
+for it in the chat. If your app has already collected consent, pass it on:
+
+```swift
+TruSend.setConsent(true)
+```
+
+## Options and logging
+
+```swift
+TruSend.configure(appId: "your-app-id", options: .init(locale: "de", theme: .dark))
+
+TruSend.logLevel = .debug          // .off, .error (default), .info, .debug
+TruSend.onLog = { entry in print(entry.level, entry.message) }
+```
+
+Log records never contain tokens, message text or email addresses.
+
+## Data the SDK handles
+
+The support conversation, an anonymous visitor ID or your user ID, the screen name from
+`setScreen`, and the OS version, app version and device model sent along with a message. The
+anonymous visitor ID is stored in the Keychain, and only with consent. This is declared in the
+bundled privacy manifest.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
