@@ -44,7 +44,7 @@ final class ConversationListViewController: HomeScreen {
     override func refresh() {
         guard isViewLoaded else { return }
         Task {
-            inbox = await core.engine.inbox()
+            inbox = await core.inbox()
             render()
         }
     }

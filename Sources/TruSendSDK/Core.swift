@@ -296,6 +296,15 @@ final class Core {
         #endif
     }
 
+    /// The conversation list for every screen. Empty from a visitor change until the engine is emptied, and when the
+    /// visitor changed while it was being read: the engine's own list is still the previous person's then.
+    func inbox() async -> SyncEngine.Inbox {
+        let epoch = visitorEpoch
+        guard forgettingVisitor == 0 else { return SyncEngine.Inbox() }
+        let inbox = await engine.inbox()
+        return epoch == visitorEpoch ? inbox : SyncEngine.Inbox()
+    }
+
     /// The engine is empty from here on. A screen that read it between the switch and this moment got the previous
     /// visitor's conversations: the second step makes it drop them.
     private func engineForgot() {

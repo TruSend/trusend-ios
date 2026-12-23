@@ -56,7 +56,7 @@ final class HomeViewController: HomeScreen {
         render()
         loadArticles()
         Task {
-            inbox = await core.engine.inbox()
+            inbox = await core.inbox()
             render()
         }
     }

@@ -493,7 +493,7 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate {
                     if let pushed = pushedChatID, fresh.previews.contains(where: { $0.chatID == pushed }) {
                         (destination, chatID) = (.chat(pushed), pushed)
                     } else {
-                        chooseConversation(await engine.inbox().rows)
+                        chooseConversation(await core.inbox().rows)
                     }
                 }
                 // The first message created the chat: the screen moves to the real `chatId` in one step.
