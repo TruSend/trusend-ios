@@ -159,7 +159,8 @@ extension ChatViewController {
         picker.generation += 1
         guard let shown = presentedViewController, shown is QLPreviewController || shown is PHPickerViewController
             || shown is UIImagePickerController || shown is UIDocumentPickerViewController else { return }
-        shown.dismiss(animated: false)
+        // From the presenting side: a share sheet opened over the preview goes away with it.
+        shown.presentingViewController?.dismiss(animated: false)
     }
 
     // MARK: Messages

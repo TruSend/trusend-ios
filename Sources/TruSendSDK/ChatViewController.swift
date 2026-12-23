@@ -198,6 +198,9 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate {
     override func viewDidLoad() {
         super.viewDidLoad()
         _ = visitorEpoch
+        // Selector-based: removed by the system with the screen. Unlike `onChange`, it also works while the screen is
+        // covered by its own full-screen preview or camera.
+        NotificationCenter.default.addObserver(self, selector: #selector(visitorChanged), name: Core.visitorChanged, object: core)
         view.backgroundColor = DS.canvas
         // The interface language also sets the writing direction: Arabic is laid out right to left.
         // ponytail: before iOS 17 the direction comes from the app language; there is no way to override it for one
@@ -478,6 +481,12 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate {
             repeat {
                 reloadAgain = false
                 let epoch = core.visitorEpoch
+                // The engine still holds the previous visitor's conversations: until it is emptied the screen shows
+                // nothing and picks nothing. Without a conversation a send does not leave either.
+                if core.forgettingVisitor > 0 {
+                    apply(SyncEngine.ScreenState())
+                    continue
+                }
                 let engine = core.engine
                 var fresh = await engine.screenState(chat: chatID)
                 if destination == nil, fresh.isSynced {
@@ -518,6 +527,10 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate {
             destination = rows.isEmpty ? .first : .new(UUID())
         }
         if let destination, let draft = core.drafts[destination], composer.text.isEmpty { composer.text = draft }
+    }
+
+    @objc private func visitorChanged() {
+        if visitorEpoch != core.visitorEpoch { forgetVisitor() }
     }
 
     /// The visitor changed with the screen open: what the previous person typed, picked or saw does not go to the

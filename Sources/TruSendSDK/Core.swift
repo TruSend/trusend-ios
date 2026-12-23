@@ -40,6 +40,12 @@ final class Core {
     var answeredForms: Set<String> = []
     /// Grows on visitor change: the open screen learns from it that what is typed in the field is now someone else's.
     private(set) var visitorEpoch = 0
+    /// Above zero while the engine still holds the previous visitor's conversations: from the switch until the engine
+    /// is emptied. A counter, since two switches may overlap.
+    private(set) var forgettingVisitor = 0
+    /// Posted in the same step as a visitor change and again once the engine is emptied. A chat screen listens for
+    /// its whole life: under a full-screen sheet it takes no `onChange`.
+    static let visitorChanged = Notification.Name("ai.trusend.sdk.visitorChanged")
     private var visibleChats = 0
     private var inForeground = true
     private(set) var appContext = AppContext.current()
@@ -273,7 +279,9 @@ final class Core {
         visitorEpoch += 1
         device.visitorChanged()
         cancelReconciliation()
+        forgettingVisitor += 1
         // An open screen forgets the previous visitor in the same step, not on the next event from the socket.
+        NotificationCenter.default.post(name: Self.visitorChanged, object: self)
         onChange?()
     }
 
@@ -292,8 +300,10 @@ final class Core {
     /// visitor's conversations: the second step makes it drop them.
     private func engineForgot() {
         visitorEpoch += 1
+        forgettingVisitor -= 1
         // Loads that were still running at the first step have finished or been cancelled by now.
         Self.purgeVisitorFiles()
+        NotificationCenter.default.post(name: Self.visitorChanged, object: self)
         onChange?()
     }
 
