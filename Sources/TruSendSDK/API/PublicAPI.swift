@@ -18,6 +18,19 @@ enum APIError: Error, Equatable, Sendable {
     case unsupported(reason: String)
 }
 
+extension Error {
+    /// For the log: the status and the refusal code. The server's free text may echo what the visitor wrote.
+    var logged: String {
+        switch self as? APIError {
+        case .refused(let status, let reason, _): "HTTP \(status), \(reason.loggedCode)"
+        case .rateLimited: "rate limited"
+        case .unavailable(let what): what
+        case .unsupported(let reason): "unsupported, \(Optional(reason).loggedCode)"
+        case nil: "\(type(of: self))"
+        }
+    }
+}
+
 /// The backend's public REST: `SdkPublicHttpController` in the server contract.
 struct PublicAPI: Sendable {
     static let production = URL(string: "https://api.trusend.ai")!

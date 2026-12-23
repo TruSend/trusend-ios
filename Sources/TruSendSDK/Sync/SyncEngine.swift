@@ -131,7 +131,7 @@ actor SyncEngine {
     /// - Parameter sleep: a pause for gap, acknowledgement and send retry timers. Replaced in tests.
     init(
         now: @escaping @Sendable () -> Date = { Date() },
-        sleep: @escaping @Sendable (TimeInterval) async -> Void = { try? await Task.sleep(nanoseconds: UInt64($0 * 1e9)) }
+        sleep: @escaping @Sendable (TimeInterval) async -> Void = { try? await Task.sleep(nanoseconds: $0.nanoseconds) }
     ) {
         self.now = now
         self.sleep = sleep
@@ -289,6 +289,8 @@ actor SyncEngine {
     /// `unread` from a notification: the last known number for the chat. With a live connection catch-up drives
     /// the numbers, and a late notification does not touch them.
     func noteUnread(_ chatID: Int64, _ count: Int) {
+        // The number comes from a notification: bounded, so the sum over chats cannot overflow.
+        let count = min(max(count, 0), 99_999)
         guard channel == nil, unreadCount(chatID) != count else { return }
         (serverUnread[chatID], freshForeign[chatID]) = (count, nil)
         feed.yield(.chats)
@@ -459,7 +461,9 @@ actor SyncEngine {
     /// `nextPts`.
     private func fetch(_ chatID: Int64, from: Int64, to: Int64, _ generation: Int) async throws -> (events: [UpdateEnvelope], minAvailablePts: Int64?) {
         var events: [UpdateEnvelope] = [], cursor = from, minAvailable: Int64?
-        while cursor < to {
+        // No honest range is longer than `farBehind`, a handful of pages: a server that keeps answering `hasMore`
+        // does not get an endless loop.
+        for _ in 0..<50 where cursor < to {
             let reply = try await call(
                 "chat.updates.get", ["chatId": chatID, "fromPts": cursor, "toPts": to, "limit": 200], generation)
             events += reply.updates
@@ -490,6 +494,7 @@ actor SyncEngine {
 
     private func flushAck(_ chatID: Int64) async {
         guard !Task.isCancelled else { return }
+        let started = generation
         ackTimers[chatID] = nil
         // Without a connection the range waits for the next catch-up.
         guard let channel, isSynced, let range = pendingAcks.removeValue(forKey: chatID) else { return }
@@ -502,7 +507,8 @@ actor SyncEngine {
         } catch RSocketError.remote {
             // A server refusal on a live connection is not fixed by retrying.
         } catch {
-            pendingAcks[chatID] = Self.hull(pendingAcks[chatID], range) // drop: retry is safe
+            // Drop: retry is safe. Not after a reset: the range would go out on the next visitor's socket.
+            if started == generation { pendingAcks[chatID] = Self.hull(pendingAcks[chatID], range) }
         }
     }
 
@@ -822,7 +828,10 @@ private struct Reply {
         self.fields = fields
     }
 
-    static func int(_ value: Any?) -> Int64? { (value as? NSNumber)?.int64Value }
+    /// A number outside the plausible range reads as absent, like in the event envelope.
+    static func int(_ value: Any?) -> Int64? {
+        (value as? NSNumber).map(\.int64Value).flatMap { $0.magnitude <= 1 << 53 ? $0 : nil }
+    }
     func int(_ key: String) -> Int64? { Self.int(fields[key]) }
     func bool(_ key: String) -> Bool { fields[key] as? Bool ?? false }
     func objects(_ key: String) -> [[String: Any]] { fields[key] as? [[String: Any]] ?? [] }

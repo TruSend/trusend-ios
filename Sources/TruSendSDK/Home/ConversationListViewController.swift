@@ -41,6 +41,11 @@ final class ConversationListViewController: HomeScreen {
         super.viewWillAppear(animated)
     }
 
+    override func forgetVisitor() {
+        inbox = SyncEngine.Inbox()
+        if isViewLoaded { render() }
+    }
+
     override func refresh() {
         guard isViewLoaded else { return }
         Task {

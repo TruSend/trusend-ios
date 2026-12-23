@@ -44,7 +44,7 @@ actor Authenticator {
 
     init(
         appID: String, api: PublicAPI,
-        secrets: any KeyValueStore = KeychainStore(), preferences: any KeyValueStore = DefaultsStore(),
+        secrets: any KeyValueStore, preferences: any KeyValueStore,
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.appID = appID
@@ -62,6 +62,13 @@ actor Authenticator {
     }
 
     var isIdentified: Bool { provider != nil }
+
+    /// The consent decision as stored: readable without waiting for the actor.
+    nonisolated var storedConsent: Bool { preferences.string(for: Key.consent) == "granted" }
+
+    /// Logout, in the same step as the call: the stored `visitorId` does not wait for the command queue, so an app
+    /// killed right after logout does not resume the previous person's conversation.
+    nonisolated func eraseStoredVisitor() { secrets.set(nil, for: Key.visitorID) }
 
     /// The visitor is known without a network call: signed in, or anonymous with a `visitorId`.
     var isKnown: Bool { provider != nil || visitorID != nil }

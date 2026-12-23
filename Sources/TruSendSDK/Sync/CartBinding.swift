@@ -205,7 +205,7 @@ extension SyncEngine {
             do {
                 _ = try await request("chat.cart.interaction.report", report)
             } catch SyncError.refused(_, let code) {
-                cart.log?("cart: add report rejected (\(code ?? "no code"))")
+                cart.log?("cart: add report rejected (\(code.loggedCode))")
             } catch SyncError.malformed {
                 cart.log?("cart: add report rejected")
             } catch RSocketError.remote(let remote) where remote.gateway?.retryable != true {

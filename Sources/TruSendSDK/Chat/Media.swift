@@ -1,4 +1,5 @@
 #if canImport(UIKit)
+import AVFoundation
 import PhotosUI
 import QuickLook
 import UIKit
@@ -49,7 +50,7 @@ final class MediaStore {
             let reply = try? await core.call("media.download", ["mediaId": id])
             // The visitor changed while the link was on its way: it leads to the previous person's file.
             guard epoch == core.visitorEpoch else { return }
-            guard let reply, let url = reply.string("downloadUrl").flatMap(URL.init) else {
+            guard let reply, let url = reply.string("downloadUrl").flatMap(URL.web) else {
                 // A dropped connection does not make a file unavailable forever: the next row display asks again.
                 if core.status == .open { unavailable.insert(id) }
                 return
@@ -64,9 +65,11 @@ final class MediaStore {
     func localFile(_ id: Int64) async -> URL? {
         if let file = files[id], FileManager.default.fileExists(atPath: file.path) { return file }
         let epoch = core.visitorEpoch
-        guard let info = items[id], let (downloaded, _) = try? await URLSession.shared.download(from: info.url) else { return nil }
+        guard let info = items[id], let (downloaded, _) = try? await Attachments.session.download(from: info.url) else { return nil }
         // The visitor changed during the download: the file does not land in the folder that was just emptied.
-        guard epoch == core.visitorEpoch else {
+        // Nor does a file several times larger than anything the server accepts.
+        let size = (try? downloaded.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? .max
+        guard epoch == core.visitorEpoch, Int64(size) <= 4 * UploadRules.maxSize else {
             try? FileManager.default.removeItem(at: downloaded)
             return nil
         }
@@ -75,7 +78,10 @@ final class MediaStore {
         // The file name comes from the server: only the last component, so the path cannot leave the folder.
         let target = folder.appendingPathComponent((info.name as NSString).lastPathComponent)
         try? FileManager.default.removeItem(at: target)
-        guard (try? FileManager.default.moveItem(at: downloaded, to: target)) != nil else { return nil }
+        guard (try? FileManager.default.moveItem(at: downloaded, to: target)) != nil else {
+            try? FileManager.default.removeItem(at: downloaded)
+            return nil
+        }
         files[id] = target
         return target
     }
@@ -202,6 +208,14 @@ final class MediaPreview: NSObject, QLPreviewControllerDataSource {
 // MARK: Picking and validation
 
 enum Attachments {
+    /// Transfers to and from the file storage. The addresses come from the server, so nothing of the app goes with
+    /// the request: no cookies, no stored credentials, no cache, like the SDK's API session.
+    static let session: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        (configuration.httpCookieStorage, configuration.urlCredentialStorage, configuration.urlCache) = (nil, nil, nil)
+        return URLSession(configuration: configuration)
+    }()
+
     /// The error string key, or `nil` if the file is fine. The rules themselves are in `UploadRules`.
     static func problem(with file: URL, alreadyChosen: Int) -> String? {
         let size = (try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize).flatMap { $0 } ?? 0
@@ -224,8 +238,40 @@ enum Attachments {
     }
 
     /// A photo from the camera, gallery or clipboard is sent as JPEG: the server does not accept HEIC.
-    static func stash(_ image: UIImage) -> URL? {
-        image.jpegData(compressionQuality: 0.85).flatMap { stash($0, name: "photo-\(Int(Date().timeIntervalSince1970)).jpg") }
+    static func stash(_ image: UIImage) -> URL? { stash(image, name: "photo-\(Int(Date().timeIntervalSince1970))") }
+
+    static func stash(_ image: UIImage, name: String) -> URL? {
+        image.jpegData(compressionQuality: 0.85).flatMap { stash($0, name: name + ".jpg") }
+    }
+
+    /// A video goes out without where it was shot: a camera file carries the location. The system's sharing filter
+    /// removes it and keeps the device model and the date; the picture and sound are copied, not re-encoded.
+    /// `nil` if the file cannot be cleaned: it is not sent as it is.
+    static func stash(videoAt source: URL) async -> URL? {
+        guard let export = AVAssetExportSession(asset: AVURLAsset(url: source), presetName: AVAssetExportPresetPassthrough) else { return nil }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("trusend-upload/\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appendingPathComponent(source.lastPathComponent)
+        (export.outputURL, export.outputFileType) = (file, source.pathExtension.lowercased() == "mov" ? .mov : .mp4)
+        export.metadataItemFilter = .forSharing()
+        await export.export()
+        // A track the container cannot hold is left out without an error: a video that lost its sound is not sent.
+        let tracks = { (url: URL) in (try? await AVURLAsset(url: url).load(.tracks).count) ?? 0 }
+        guard export.status == .completed, await tracks(file) == tracks(source) else {
+            try? FileManager.default.removeItem(at: folder)
+            return nil
+        }
+        return file
+    }
+
+    /// A file from "Files". A camera photo or video is cleaned like one from the gallery; anything else goes as it is.
+    static func stash(pickedFile source: URL) async -> URL? {
+        switch source.pathExtension.lowercased() {
+        case "jpg", "jpeg", "heic", "heif", "tif", "tiff":
+            UIImage(contentsOfFile: source.path).flatMap { stash($0, name: source.deletingPathExtension().lastPathComponent) }
+        case "mov", "mp4", "m4v": await stash(videoAt: source)
+        default: stash(copyOf: source)
+        }
     }
 
     static func pending(_ file: URL) -> PendingAttachment {
@@ -240,19 +286,20 @@ enum Attachments {
 /// Camera, gallery and files. The result is files in the SDK temporary folder.
 @MainActor
 final class AttachmentPicker: NSObject, PHPickerViewControllerDelegate, UIImagePickerControllerDelegate, UINavigationControllerDelegate, UIDocumentPickerDelegate {
-    var onPick: (([URL]) -> Void)?
+    /// The files, and whether some of the picked ones could not be read or cleaned and are not among them.
+    var onPick: (([URL], Bool) -> Void)?
     /// Grows when the visitor changes: a pick that was still loading for the previous one is dropped.
     var generation = 0
 
     /// Files of a finished pick go to the screen, unless the visitor changed while they were loading.
-    private func deliver(_ files: [URL], pickedAt started: Int) {
+    private func deliver(_ files: [URL], of picked: Int, pickedAt started: Int) {
         guard started == generation else {
             return files.forEach { try? FileManager.default.removeItem(at: $0.deletingLastPathComponent()) }
         }
-        onPick?(files)
+        onPick?(files, files.count < picked)
     }
 
-    func menu(strings: L10n, from host: UIViewController, room: Int) -> UIMenu {
+    func menu(strings: L10n, from host: ChatViewController, room: Int) -> UIMenu {
         var actions: [UIAction] = []
         // Without the description in Info.plist the system crashes the app on opening the camera: hide the item.
         if UIImagePickerController.isSourceTypeAvailable(.camera), Bundle.main.object(forInfoDictionaryKey: "NSCameraUsageDescription") != nil {
@@ -260,7 +307,7 @@ final class AttachmentPicker: NSObject, PHPickerViewControllerDelegate, UIImageP
                 let camera = UIImagePickerController()
                 camera.sourceType = .camera
                 camera.delegate = self
-                host.present(camera, animated: true)
+                host.show(camera)
             })
         }
         actions.append(UIAction(title: strings("sdk.attach.photos"), image: UIImage(systemName: "photo.on.rectangle")) { [unowned self, unowned host] _ in
@@ -271,13 +318,13 @@ final class AttachmentPicker: NSObject, PHPickerViewControllerDelegate, UIImageP
             configuration.filter = .any(of: [.images, .videos])
             let picker = PHPickerViewController(configuration: configuration)
             picker.delegate = self
-            host.present(picker, animated: true)
+            host.show(picker)
         })
         actions.append(UIAction(title: strings("sdk.attach.files"), image: UIImage(systemName: "folder")) { [unowned self, unowned host] _ in
             let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: true)
             picker.allowsMultipleSelection = true
             picker.delegate = self
-            host.present(picker, animated: true)
+            host.show(picker)
         })
         return UIMenu(children: actions)
     }
@@ -287,7 +334,7 @@ final class AttachmentPicker: NSObject, PHPickerViewControllerDelegate, UIImageP
         Task { [started = generation] in
             var files: [URL] = []
             for provider in providers { if let file = await Self.image(from: provider) { files.append(file) } }
-            deliver(files, pickedAt: started)
+            deliver(files, of: providers.count, pickedAt: started)
         }
     }
 
@@ -299,12 +346,15 @@ final class AttachmentPicker: NSObject, PHPickerViewControllerDelegate, UIImageP
     }
 
     private static func video(from provider: NSItemProvider) async -> URL? {
-        await withCheckedContinuation { continuation in
+        let copy: URL? = await withCheckedContinuation { continuation in
             _ = provider.loadFileRepresentation(forTypeIdentifier: UTType.movie.identifier) { url, _ in
                 // A gallery file lives only within this call.
                 continuation.resume(returning: url.flatMap(Attachments.stash(copyOf:)))
             }
         }
+        guard let copy else { return nil }
+        defer { try? FileManager.default.removeItem(at: copy.deletingLastPathComponent()) }
+        return await Attachments.stash(videoAt: copy)
     }
 
     func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
@@ -317,19 +367,27 @@ final class AttachmentPicker: NSObject, PHPickerViewControllerDelegate, UIImageP
                     ? await Self.video(from: provider) : await Self.image(from: provider)
                 if let file { files.append(file) }
             }
-            deliver(files, pickedAt: started)
+            deliver(files, of: providers.count, pickedAt: started)
         }
     }
 
     func imagePickerController(_ picker: UIImagePickerController, didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
         picker.dismiss(animated: true)
-        if let file = (info[.originalImage] as? UIImage).flatMap(Attachments.stash) { onPick?([file]) }
+        if let file = (info[.originalImage] as? UIImage).flatMap(Attachments.stash) { onPick?([file], false) }
     }
 
     func imagePickerControllerDidCancel(_ picker: UIImagePickerController) { picker.dismiss(animated: true) }
 
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-        onPick?(urls.compactMap(Attachments.stash(copyOf:)))
+        Task { [started = generation] in
+            var files: [URL] = []
+            for url in urls {
+                if let file = await Attachments.stash(pickedFile: url) { files.append(file) }
+                // `asCopy` left the picked file in the app's Inbox folder: it is not kept there.
+                try? FileManager.default.removeItem(at: url)
+            }
+            deliver(files, of: urls.count, pickedAt: started)
+        }
     }
 }
 

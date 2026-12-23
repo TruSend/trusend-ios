@@ -90,6 +90,12 @@ server.
 With storage consent given, conversations started anonymously are attached to the user at the first
 `identify`.
 
+When one person signs out and another signs in, call `logout()` before the second `identify`:
+without it the SDK treats both as the same person changing accounts. `logout()` closes the chat's
+own sheets, removes the visitor's files and delivered notifications, and stops push notifications
+for that person. The storage consent decision and the Shopify cart passed with `setShopifyCart`
+belong to the device and the app, so they stay: pass `nil` if the cart is the user's.
+
 ## Unread counter
 
 ```swift
@@ -154,6 +160,12 @@ What you need:
 Notifications that are not from TruSend are never touched by the SDK. No notification extension is
 required.
 
+To deliver notifications the SDK registers the app installation under a random identifier and
+keeps it in the Keychain: it is what lets the SDK stop the notifications again. A new one is made
+for every visitor and after the app is reinstalled, so it does not connect the person who signed
+out with the next one, and it is not tied to the device. It is kept whatever the storage consent,
+because notifications are a permission the person gives separately.
+
 ## App context
 
 Tell the agent which screen the visitor is writing from:
@@ -168,9 +180,17 @@ By default links from the chat open in the browser. To route them inside your ap
 
 ```swift
 TruSend.onOpenURL = { url in
-    await router.open(url)   // return true if your app handled the link
+    // The address comes from a message, not from your app: route only what you recognize.
+    guard url.host == "shop.example.com" else { return false }   // false: the SDK opens it in the browser
+    return await router.open(url)
 }
 ```
+
+The handler receives `http`, `https`, `mailto` and `tel` addresses; anything else is dropped before
+it. A link is written by an agent, the AI or your Help Center, and may quote text a visitor sent:
+do not hand it to a router that runs actions (payments, account changes, deep links with
+parameters) without checking where it leads. When the text of a link names one site and its address
+leads to another, the chat shows the real site next to the text.
 
 ## Cart
 
@@ -181,6 +201,9 @@ TruSend.onAddToCart = { item in
     await cart.add(variant: item.variantId, quantity: item.quantity) ? .added : .failed()
 }
 ```
+
+The item comes from a card in the conversation. Look the variant up in your own catalog and take
+the price from there, as you would for any request from outside the app.
 
 If your app uses a Shopify cart of the store connected to your organization, pass its identifier
 after every cart change so that answers reflect its real contents:
@@ -213,9 +236,18 @@ Log records never contain tokens, message text or email addresses.
 ## Data the SDK handles
 
 The support conversation, an anonymous visitor ID or your user ID, the screen name from
-`setScreen`, and the OS version, app version and device model sent along with a message. The
-anonymous visitor ID is stored in the Keychain, and only with consent. This is declared in the
-bundled privacy manifest.
+`setScreen`, the OS version, app version and device model sent along with a message, and, for push
+notifications, the APNs device token with a random installation ID. The anonymous visitor ID is
+stored in the Keychain, and only with consent; so is the visitor's choice of the message sound, in
+`UserDefaults`. The installation ID is stored in the Keychain in any case, see
+[Push notifications](#push-notifications). What the SDK keeps is kept per `appId`. This is declared
+in the bundled privacy manifest.
+
+Photos from the gallery and the camera, and JPEG, HEIC and TIFF photos picked in Files, are sent
+without their metadata (location, camera, date). Videos are sent without the location. Other files
+are sent as they are.
+
+Images, files and Help Center articles are loaded without cookies and are not cached on disk. An article may embed pictures from other sites, and those sites then see the request.
 
 ## License
 

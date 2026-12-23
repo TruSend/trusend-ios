@@ -78,7 +78,9 @@ struct ChatRows: Equatable {
         var dividerPlaced = unreadAfter == nil
         func startDay(_ date: Date) {
             let start = calendar.startOfDay(for: date)
-            guard start != day else { return }
+            // Only forward: times come from the server and from the device clock, and a step back over midnight
+            // would repeat a day row.
+            guard start > day ?? .distantPast else { return }
             day = start
             rows.append(.date(start))
             previous = nil
@@ -119,5 +121,8 @@ struct ChatRows: Equatable {
         rows += uploads.map { .upload($0) }
         if hasStream { rows.append(.stream) } else if isTyping { rows.append(.typing) }
         rows += forms
+        // The feed comes from the wire, and a repeated row crashes the table: a duplicate is dropped.
+        var seen = Set<ChatRow>()
+        rows = rows.filter { seen.insert($0).inserted }
     }
 }

@@ -68,8 +68,11 @@ final class ArticleSheet: UIViewController, WKNavigationDelegate {
         if format == "HTML" {
             let configuration = WKWebViewConfiguration()
             configuration.defaultWebpagePreferences.allowsContentJavaScript = false
+            // An article may embed pictures from other sites: nothing they set outlives the page, and nothing set earlier
+            // goes to them.
+            configuration.websiteDataStore = .nonPersistent()
             let web = WKWebView(frame: .zero, configuration: configuration)
-            (web.isOpaque, web.backgroundColor, web.navigationDelegate) = (false, .clear, self)
+            (web.isOpaque, web.backgroundColor, web.navigationDelegate, web.allowsLinkPreview) = (false, .clear, self, false)
             // The article looks like chat text: system font, theme colors, images fit the sheet width.
             let style = """
             <meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light dark">

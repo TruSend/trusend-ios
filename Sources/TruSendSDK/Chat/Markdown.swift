@@ -86,15 +86,37 @@ enum Markdown {
                 }
             }
             if intent.contains(.strikethrough) { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
+            var piece = String(parsed[run.range].characters)
             if let url = run.link, ["http", "https", "mailto", "tel"].contains(url.scheme?.lowercased() ?? "") {
                 attributes[.link] = url
                 attributes[.foregroundColor] = link
                 attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue
+                piece = LinkLabel.plain(piece)
             }
-            out.append(NSAttributedString(string: String(parsed[run.range].characters), attributes: attributes))
+            out.append(NSAttributedString(string: piece, attributes: attributes))
         }
         linkBareURLs(in: out, link)
+        exposeTargets(in: out)
         return out
+    }
+
+    /// A link whose text names another site gets the real one after it (`LinkLabel`). Links that touch are read as
+    /// one text, the way they look: two halves of a name may lead to two addresses. Bold inside a link splits it too.
+    private static func exposeTargets(in text: NSMutableAttributedString) {
+        var groups: [(range: NSRange, urls: [URL])] = []
+        text.enumerateAttribute(.link, in: NSRange(location: 0, length: text.length)) { value, range, _ in
+            guard let url = value as? URL else { return }
+            if let last = groups.last, NSMaxRange(last.range) == range.location {
+                groups[groups.count - 1] = (NSUnionRange(last.range, range), last.urls + [url])
+            } else {
+                groups.append((range, [url]))
+            }
+        }
+        for group in groups.reversed() {
+            guard let note = LinkLabel.disguise(text.attributedSubstring(from: group.range).string, group.urls) else { continue }
+            let end = NSMaxRange(group.range)
+            text.insert(NSAttributedString(string: note, attributes: text.attributes(at: end - 1, effectiveRange: nil)), at: end)
+        }
     }
 
     /// A bare address is a link too: the bot and agents write them as is.

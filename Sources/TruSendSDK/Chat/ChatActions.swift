@@ -1,5 +1,4 @@
 #if canImport(UIKit)
-import PhotosUI
 import QuickLook
 import UIKit
 
@@ -8,8 +7,9 @@ extension ChatViewController {
     // MARK: Attachments
 
     /// Files from camera, photo library, "Files" and clipboard: validation and cards above the composer.
-    func attach(_ files: [URL]) {
-        var problem: String?
+    /// `unreadable`: some of the picked files could not be read or cleaned of their metadata and were left out.
+    func attach(_ files: [URL], unreadable: Bool = false) {
+        var problem = unreadable ? strings("attachment.error.unsupportedType") : nil
         for file in files {
             if let key = Attachments.problem(with: file, alreadyChosen: pending.count) {
                 problem = strings(key)
@@ -66,7 +66,7 @@ extension ChatViewController {
             let prepared = try await core.call("media.upload.prepare", [
                 "fileName": attachment.name, "fileSize": attachment.size, "mimeType": attachment.mime, "chatId": chat,
             ])
-            guard let mediaID = prepared.int("mediaId"), mediaID > 0, let target = prepared.string("uploadUrl").flatMap(URL.init) else {
+            guard let mediaID = prepared.int("mediaId"), mediaID > 0, let target = prepared.string("uploadUrl").flatMap(URL.web) else {
                 throw SyncError.malformed(route: "media.upload.prepare")
             }
             guard isCurrent(id) else { return }
@@ -80,7 +80,7 @@ extension ChatViewController {
                     changeBatch(id) { $0.items[index].progress = value }
                 }
             }
-            let (_, response) = try await URLSession.shared.upload(for: request, fromFile: attachment.fileURL, delegate: progress)
+            let (_, response) = try await Attachments.session.upload(for: request, fromFile: attachment.fileURL, delegate: progress)
             guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { throw SyncError.offline }
             guard isCurrent(id) else { return }
             var confirm: [String: Any] = ["mediaId": mediaID]
@@ -143,24 +143,22 @@ extension ChatViewController {
                 if files.isEmpty { composerNotice = strings("message.downloadFailed") }
                 return
             }
-            let source = MediaPreview(files)
+            // The system preview renders what it is given. Only the types a visitor could send themselves get it; a
+            // file the server names otherwise (HTML, SVG, a web archive) is offered for saving or another app.
+            let shown = files.filter { UploadRules.previewable.contains($0.pathExtension.lowercased()) }
+            guard let at = shown.firstIndex(of: files[start]) else {
+                let share = UIActivityViewController(activityItems: [files[start]], applicationActivities: nil)
+                share.popoverPresentationController?.sourceView = view
+                share.popoverPresentationController?.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 0, height: 0)
+                return show(share)
+            }
+            let source = MediaPreview(shown)
             preview = source
             let viewer = QLPreviewController()
             viewer.dataSource = source
-            viewer.currentPreviewItemIndex = start
-            present(viewer, animated: true)
+            viewer.currentPreviewItemIndex = at
+            show(viewer)
         }
-    }
-
-    /// The visitor changed: the previous person's open file and a picker with their photos do not stay on screen.
-    /// Only what the SDK presented itself: an embedded screen may sit under the app's own sheet.
-    func dismissVisitorSheets() {
-        preview = nil
-        picker.generation += 1
-        guard let shown = presentedViewController, shown is QLPreviewController || shown is PHPickerViewController
-            || shown is UIImagePickerController || shown is UIDocumentPickerViewController else { return }
-        // From the presenting side: a share sheet opened over the preview goes away with it.
-        shown.presentingViewController?.dismiss(animated: false)
     }
 
     // MARK: Messages
@@ -217,9 +215,9 @@ extension ChatViewController {
     /// there: `DISCUSSION_HANDOFF`.
     func askForHuman(_ answerID: Int64) {
         guard let chatID, let discussion = feed.discussionID else { return }
-        Task {
+        Task { [epoch = core.visitorEpoch] in
             let body: [String: Any] = ["chatId": chatID, "discussionId": discussion, "messageId": answerID, "outcome": "HANDOFF"]
-            if (try? await core.call("chat.resolution.signal", body)) == nil { composerNotice = strings("error.general") }
+            if (try? await core.call("chat.resolution.signal", body)) == nil, epoch == core.visitorEpoch { composerNotice = strings("error.general") }
         }
     }
 
@@ -343,8 +341,9 @@ extension ChatViewController {
             return value.isEmpty ? nil : ["fieldId": field.id, "value": value]
         }
         updateForm("prechat") { ($0.errors, $0.note, $0.isBusy) = ([:], nil, true) }
-        Task {
+        Task { [epoch = core.visitorEpoch] in
             let reply = try? await core.call("chat.prechat.submit", ["chatId": chatID, "answers": answers])
+            guard epoch == core.visitorEpoch else { return }
             var rejected: [String: String] = [:]
             for error in reply?.objects("errors") ?? [] {
                 guard let field = error.string("fieldId") else { continue }
@@ -420,10 +419,13 @@ extension ChatViewController {
         }
         transcriptRefresh?.cancel() // a reply to an earlier read must not override the reply to the request
         updateForm("transcript") { ($0.errors, $0.note, $0.isBusy) = ([:], nil, true) }
-        Task {
+        Task { [epoch = core.visitorEpoch] in
             var note: String?
             do {
-                transcript = TranscriptState(try await core.call(route, body))
+                let reply = try await core.call(route, body)
+                // The visitor changed: the reply carries the previous person's email.
+                guard epoch == core.visitorEpoch else { return }
+                transcript = TranscriptState(reply)
                 forms["transcript"]?.values["requestId"] = nil
                 if transcript.isQueued { refreshTranscript(of: discussion, after: Self.transcriptPoll) }
             } catch SyncError.refused(_, let code) {
@@ -435,6 +437,7 @@ extension ChatViewController {
             } catch {
                 note = strings("transcript.failed")
             }
+            guard epoch == core.visitorEpoch else { return }
             updateForm("transcript") { ($0.isBusy, $0.note) = (false, note) }
         }
     }

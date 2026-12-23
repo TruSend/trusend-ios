@@ -91,6 +91,9 @@ final class ComposerView: UIView, UITextViewDelegate {
         reveal(replyBar, author != nil)
     }
 
+    /// The hidden strip keeps the last reply for its collapse animation: after a visitor change it is not kept.
+    func forgetReply() { (replyTitle.text, replyText.text) = (nil, nil) }
+
     func setAttachments(_ items: [PendingAttachment]) {
         chips.arrangedSubviews.forEach { $0.removeFromSuperview() }
         for item in items { chips.addArrangedSubview(chip(item)) }

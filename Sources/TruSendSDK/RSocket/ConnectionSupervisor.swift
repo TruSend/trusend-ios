@@ -46,7 +46,7 @@ actor ConnectionSupervisor {
         token: @escaping @Sendable (_ fresh: Bool) async throws -> String,
         makeTransport: @escaping @Sendable () -> any WebSocketTransport,
         stableAfter: TimeInterval = 30,
-        sleep: @escaping @Sendable (TimeInterval) async -> Void = { try? await Task.sleep(nanoseconds: UInt64($0 * 1e9)) }
+        sleep: @escaping @Sendable (TimeInterval) async -> Void = { try? await Task.sleep(nanoseconds: $0.nanoseconds) }
     ) {
         self.token = token
         self.makeTransport = makeTransport
@@ -115,6 +115,8 @@ actor ConnectionSupervisor {
             let opened = RSocketConnection(transport: makeTransport(), token: token)
             connection = opened
             await opened.start()
+            // `close()` came while the socket was opening: no "open" status for a connection that is already closed.
+            guard wanted, !Task.isCancelled, connection === opened else { return }
             let openedAt = Date()
             set(.open)
             eventFeed.yield(.opened(opened))
@@ -186,4 +188,10 @@ actor ConnectionSupervisor {
         status = new
         eventFeed.yield(.status(new))
     }
+}
+
+extension TimeInterval {
+    /// For `Task.sleep`. A pause may come from the wire (`Retry-After`, a token's `exp`): a negative, non-finite or
+    /// absurdly long one must not trap the conversion.
+    var nanoseconds: UInt64 { UInt64(Swift.min(Swift.max(isNaN ? 0 : self, 0), 86_400) * 1e9) }
 }

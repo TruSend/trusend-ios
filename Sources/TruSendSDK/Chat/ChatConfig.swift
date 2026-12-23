@@ -44,7 +44,7 @@ struct ChatConfig {
     // MARK: Appearance
 
     var companyName: String? { text(widget, "companyName") }
-    var logoURL: URL? { text(widget, "logoUrl").flatMap(URL.init) }
+    var logoURL: URL? { text(widget, "logoUrl").flatMap(URL.web) }
     var primaryColor: String? { text(widget, "primaryColor") }
     var messageColor: String? { text(widget, "messageColor") }
     /// `LIGHT`, `DARK`; `AUTO` and `SYSTEM` follow the device theme.
@@ -105,7 +105,7 @@ struct ChatConfig {
     /// `OFF`, `ON_REQUEST`, `ON_REQUEST_AND_AFTER_CLOSE`.
     var emailTranscriptMode: String { text(general, "emailTranscriptMode") ?? "OFF" }
     var privacyPolicyURL: URL? {
-        ((root["consent"] as? [String: Any])?["privacyPolicyUrl"] as? String).flatMap { $0.isEmpty ? nil : URL(string: $0) }
+        ((root["consent"] as? [String: Any])?["privacyPolicyUrl"] as? String).flatMap(URL.web)
     }
     /// Consent banner: without a policy URL there is none (native client spec, section 9).
     var consentBanner: (text: String?, policy: URL)? {

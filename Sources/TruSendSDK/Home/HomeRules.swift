@@ -39,7 +39,8 @@ struct Starter: Equatable {
     /// `pages` is matched against the screen name from `setScreen`; `*` is any part of the name.
     /// ponytail: `fnmatch` also understands `?` and `[]` — we do not expect them in screen names.
     func isShown(on screen: String?) -> Bool {
-        pages.isEmpty || pages.contains { fnmatch($0, screen ?? "", 0) == 0 }
+        // A pattern of a sane length: matching backtracks on every `*`.
+        pages.isEmpty || pages.contains { $0.count <= 255 && fnmatch($0, String((screen ?? "").prefix(255)), 0) == 0 }
     }
 
     /// The starter's article or collection was not found: the server refused (404, unpublished). Then the chat opens

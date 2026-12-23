@@ -26,6 +26,15 @@ struct OutgoingMessage: Equatable, Sendable {
         case conversationLimit
         /// Not sent while the server remembers `clientMessageId`: further retries only on a person's command.
         case expired
+
+        /// For the log.
+        var logged: String {
+            switch self {
+            case .refused(let code): "refused, \(code.loggedCode)"
+            case .conversationLimit: "conversation limit"
+            case .expired: "expired"
+            }
+        }
     }
 
     /// `clientMessageId`: UUID v4, one per message, unchanged across retries.
@@ -78,5 +87,15 @@ struct AppContext: Encodable, Equatable, Sendable {
         return AppContext(
             platform: platform, osVersion: cut(osVersion, 64), appVersion: cut(appVersion, 64), sdkVersion: cut(sdkVersion, 64),
             bundleId: cut(bundleId, 255), deviceModel: cut(deviceModel, 128), screen: cut(screen, 512))
+    }
+}
+
+extension Optional where Wrapped == String {
+    /// For the log: a refusal code as it came. Some routes put the code in `message`, others put free text there,
+    /// and free text may echo what the visitor wrote: it never reaches the log.
+    var loggedCode: String {
+        guard let code = self, !code.isEmpty, code.count <= 64,
+              code.allSatisfy({ $0.isASCII && ($0.isUppercase || $0.isNumber || $0 == "_") }) else { return "no code" }
+        return code
     }
 }

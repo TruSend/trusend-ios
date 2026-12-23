@@ -25,10 +25,15 @@ struct UpdateEnvelope: Equatable, Sendable {
         let event: Event
     }
 
+    static let plausible: ClosedRange<Int64> = 0...(1 << 53)
+
     /// `nil` means the spine is corrupted. Non-integer and string numbers do not pass here, so `NaN` never appears
     /// in the cursor arithmetic.
     init?(json: Data) {
         guard let spine = try? JSONDecoder().decode(Spine.self, from: json) else { return nil }
+        // Identifiers and pts are counters: a negative one, or one above what JSON carries exactly, is corruption.
+        // The cursor arithmetic then has room and cannot overflow.
+        guard [spine.timestamp, spine.event.chatId ?? 0, spine.event.pts ?? 0].allSatisfy(Self.plausible.contains) else { return nil }
         timestamp = spine.timestamp
         type = spine.event.type
         chatID = spine.event.chatId

@@ -5,12 +5,17 @@ import Foundation
 
 typealias JSON = [String: Any]
 
+/// The values come from the wire and are drawn on the main thread, so they are bounded here, once for every reader:
+/// a number outside the plausible range reads as absent, a text is cut at the longest the server contract allows
+/// (an AI answer, 32 768 characters), a list at 200 items.
 extension Dictionary where Key == String, Value == Any {
-    func int(_ key: String) -> Int64? { (self[key] as? NSNumber)?.int64Value }
-    func string(_ key: String) -> String? { (self[key] as? String).flatMap { $0.isEmpty ? nil : $0 } }
+    func int(_ key: String) -> Int64? {
+        (self[key] as? NSNumber).map(\.int64Value).flatMap { $0.magnitude <= 1 << 53 ? $0 : nil }
+    }
+    func string(_ key: String) -> String? { (self[key] as? String).flatMap { $0.isEmpty ? nil : String($0.prefix(32_768)) } }
     func bool(_ key: String) -> Bool? { self[key] as? Bool }
     func object(_ key: String) -> JSON? { self[key] as? JSON }
-    func objects(_ key: String) -> [JSON] { self[key] as? [JSON] ?? [] }
+    func objects(_ key: String) -> [JSON] { Array((self[key] as? [JSON] ?? []).prefix(200)) }
 }
 
 extension UpdateEnvelope {
@@ -96,9 +101,9 @@ struct Source: Equatable {
 
     init?(_ block: JSON) {
         guard let title = block.string("title") else { return nil }
-        self.title = title
         slug = block.string("slug")
         url = block.string("url").flatMap(URL.web)
+        self.title = LinkLabel.honest(title, url)
         isProduct = block.string("kind") == "product"
     }
 }
@@ -205,7 +210,8 @@ struct ActionCard: Equatable {
                 // A non-http(s) link gets no button: without a URL it would become an action and go to the server.
                 let link = button.string("url").flatMap { $0.isEmpty ? nil : $0 }
                 guard link == nil || link.flatMap(URL.web) != nil else { return nil }
-                return Button(actionID: action, label: label, url: link.flatMap(URL.web))
+                let url = link.flatMap(URL.web)
+                return Button(actionID: action, label: LinkLabel.honest(label, url), url: url)
             }
         }
         cardID = id
@@ -348,8 +354,9 @@ struct ChatFeed: Equatable {
                 index = Dictionary(uniqueKeysWithValues: messages.enumerated().map { ($1.id, $0) })
                 if pinnedMessageID == id { pinnedMessageID = nil }
             case "MESSAGE_REACTION_ADDED":
-                guard let user = fields.int("userId"), let emoji = fields.string("emoji") else { continue }
-                message { $0.reactions[emoji, default: []].insert(user) }
+                // An emoji, not a text, and no more kinds than a row can show.
+                guard let user = fields.int("userId"), let emoji = fields.string("emoji"), emoji.count <= 8 else { continue }
+                message { if $0.reactions[emoji] != nil || $0.reactions.count < 30 { $0.reactions[emoji, default: []].insert(user) } }
             case "MESSAGE_REACTION_REMOVED":
                 guard let user = fields.int("userId"), let emoji = fields.string("emoji") else { continue }
                 message { reacted in

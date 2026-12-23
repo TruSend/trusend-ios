@@ -28,6 +28,10 @@ enum UploadRules {
 
     static func type(forExtension ext: String) -> String? { types[ext.lowercased()] }
 
+    /// What the built-in preview opens: the types above and what an agent may send besides. The preview renders
+    /// whatever it is given, so markup that runs (HTML, SVG, a web archive) is not here: it is offered for saving.
+    static let previewable = Set(types.keys).union(["heic", "heif", "tif", "tiff", "m4v", "aac", "ppt", "pptx", "key", "pages", "numbers"])
+
     /// Refusal string key, or `nil` if the file is fine. Refused before upload: the server would answer the same, but
     /// later.
     static func problem(extension ext: String, size: Int64, alreadyChosen: Int) -> String? {
@@ -377,6 +381,41 @@ enum ProductButton: Equatable {
     /// Key of the tile state on screen: the same tile in two messages is two tiles.
     static func key(messageID: Int64, productRef: String, variantID: String?) -> String {
         "cart:\(messageID):\(productRef):\(variantID ?? "")"
+    }
+}
+
+/// A link whose text names one site while its address leads to another: the classic disguise. The text stays as
+/// written, and the real site is added after it. Nothing in the chat shows an address otherwise.
+enum LinkLabel {
+    /// Direction controls: inside a link text they reverse how an address reads on screen.
+    private static let direction: ClosedRange<Unicode.Scalar> = "\u{202A}"..."\u{202E}"
+    private static let isolates: ClosedRange<Unicode.Scalar> = "\u{2066}"..."\u{2069}"
+
+    static func plain(_ label: String) -> String {
+        String(String.UnicodeScalarView(label.unicodeScalars.filter { !direction.contains($0) && !isolates.contains($0) }))
+    }
+
+    /// ` (real.site)` when the text names another site, or the address hides its site behind a name before `@`;
+    /// `nil` when the text is honest or names none. Several addresses: links that stand side by side read as one text.
+    /// ponytail: a look-alike letter of another alphabet inside a name is not caught; compare scripts if it matters.
+    static func disguise(_ label: String, _ urls: [URL]) -> String? {
+        func bare(_ host: String) -> String { host.hasPrefix("www.") ? String(host.dropFirst(4)) : host }
+        let web = urls.filter { ["http", "https"].contains($0.scheme?.lowercased() ?? "") }
+        var real: [String] = []
+        for host in web.compactMap({ $0.host?.lowercased() }).map(bare) where !real.contains(host) { real.append(host) }
+        guard !real.isEmpty, let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else { return nil }
+        // Invisible characters split a name without changing how it reads: the text is checked without them.
+        let seen = String(String.UnicodeScalarView(label.unicodeScalars.filter { $0.properties.generalCategory != .format }))
+        let named = detector.matches(in: seen, range: NSRange(seen.startIndex..., in: seen)).compactMap { $0.url?.host?.lowercased() }.map(bare)
+        // A page of the same site under another subdomain is not a disguise.
+        func same(_ one: String, _ other: String) -> Bool { one == other || one.hasSuffix("." + other) || other.hasSuffix("." + one) }
+        let foreign = named.contains { name in real.contains { !same(name, $0) } }
+        return foreign || web.contains { $0.user != nil } ? " (\(real.joined(separator: ", ")))" : nil
+    }
+
+    static func honest(_ label: String, _ url: URL?) -> String {
+        let label = plain(label)
+        return label + (url.flatMap { disguise(label, [$0]) } ?? "")
     }
 }
 

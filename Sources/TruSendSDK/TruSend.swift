@@ -1,6 +1,7 @@
 import Foundation
 #if canImport(UIKit)
 import UIKit
+import UserNotifications
 #endif
 
 /// The SDK entry point. Call everything from the main thread.
@@ -52,7 +53,17 @@ public enum TruSend {
     }
 
     /// The user signed out. The next anonymous visitor will not see their conversations.
-    public static func logout() { configured("logout")?.logout() }
+    public static func logout() {
+        guard let core = configured("logout") else { return }
+        core.logout()
+        #if canImport(UIKit)
+        // The previous person's delivered notifications do not stay in Notification Center for the next one.
+        UNUserNotificationCenter.current().getDeliveredNotifications { delivered in
+            let own = delivered.filter { isTruSendPush($0.request.content.userInfo) }.map(\.request.identifier)
+            UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: own)
+        }
+        #endif
+    }
 
     /// The app screen the visitor is writing from. The agent sees it next to the message.
     public static func setScreen(_ name: String?) { configured("setScreen")?.setScreen(name) }
@@ -136,7 +147,7 @@ public enum TruSend {
     public static func makeChatViewController() -> UIViewController? {
         guard let core = configured("makeChatViewController") else { return nil }
         if let reason = core.clientRefusal {
-            log(.error, "makeChatViewController: chat not opened, the server refused this client (\(reason))")
+            log(.error, "makeChatViewController: chat not opened, the server refused this client (\(Optional(reason).loggedCode))")
             return nil
         }
         return ChatViewController(core)

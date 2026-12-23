@@ -76,8 +76,11 @@ final class ArticleViewController: HomeScreen, WKNavigationDelegate, UITextViewD
         }
         let configuration = WKWebViewConfiguration()
         configuration.defaultWebpagePreferences.allowsContentJavaScript = false
+        // An article may embed pictures from other sites: nothing they set outlives the page, and nothing set earlier
+        // goes to them.
+        configuration.websiteDataStore = .nonPersistent()
         let web = WKWebView(frame: .zero, configuration: configuration)
-        (web.isOpaque, web.backgroundColor, web.navigationDelegate) = (false, .clear, self)
+        (web.isOpaque, web.backgroundColor, web.navigationDelegate, web.allowsLinkPreview) = (false, .clear, self, false)
         // The screen scrolls the article, not the web view: its height follows the content height.
         web.scrollView.isScrollEnabled = false
         let height = web.heightAnchor.constraint(equalToConstant: 200)

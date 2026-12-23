@@ -1,4 +1,5 @@
 #if canImport(UIKit)
+import ImageIO
 import UIKit
 
 /// Widget design system tokens: values from the web widget's design tokens, light and dark themes.
@@ -112,48 +113,63 @@ struct ChatTheme {
     }
 }
 
-/// Images by URL: `URLSession` and `URLCache`, no third-party libraries.
+/// Images by URL, no third-party libraries. The address and the bytes come from the conversation, so neither is
+/// trusted: a file is limited in size, a picture in pixels, and it is decoded already scaled down. Otherwise one
+/// picture made for the purpose would take the host app down every time the conversation opens.
 @MainActor
 final class ImageLoader {
     static let shared = ImageLoader()
+    /// A phone photo is 12 to 48 megapixels and a few megabytes.
+    private nonisolated static let maxBytes = 32 << 20
+    private nonisolated static let maxPixels = 100_000_000
+    /// The longest side kept in memory, in pixels: more than any tile on any screen.
+    private nonisolated static let side = 2048
 
     private let session: URLSession
-    private let cache = URLCache(memoryCapacity: 16 << 20, diskCapacity: 128 << 20)
     private let memory = NSCache<NSURL, UIImage>()
     /// Grows on `clear`: an image that was on its way for the previous visitor is not kept.
     private var generation = 0
 
     private init() {
-        let configuration = URLSessionConfiguration.default
-        configuration.urlCache = cache
-        configuration.httpCookieStorage = nil
+        // Nothing on disk and no app cookies: the conversation's photos live in memory until the visitor changes.
+        let configuration = URLSessionConfiguration.ephemeral
+        (configuration.urlCache, configuration.httpCookieStorage, configuration.timeoutIntervalForResource) = (nil, nil, 60)
         session = URLSession(configuration: configuration)
+        memory.totalCostLimit = 64 << 20
     }
 
     func cached(_ url: URL) -> UIImage? { memory.object(forKey: url as NSURL) }
 
-    /// The visitor changed: the photos of the previous conversation leave memory and disk.
+    /// The visitor changed: the photos of the previous conversation leave memory.
     func clear() {
         generation += 1
-        cache.removeAllCachedResponses()
         memory.removeAllObjects()
-        // A request still in flight would write its response to disk after the purge: it is cancelled, and the disk
-        // is emptied once more after that.
-        session.getAllTasks { [cache] tasks in
-            tasks.forEach { $0.cancel() }
-            cache.removeAllCachedResponses()
-        }
     }
 
     func image(_ url: URL) async -> UIImage? {
         if let image = cached(url) { return image }
         let started = generation
-        guard let (data, _) = try? await session.data(from: url), let image = UIImage(data: data) else { return nil }
-        // Decoding off the main thread: otherwise a large photo makes scrolling stutter.
-        let ready = await image.byPreparingForDisplay() ?? image
-        guard started == generation else { return nil }
-        memory.setObject(ready, forKey: url as NSURL)
+        // To a file, not to memory: its size is known before a single byte is decoded.
+        // ponytail: the size is checked after the transfer; a limit during it needs a session delegate.
+        guard ["http", "https"].contains(url.scheme?.lowercased() ?? ""), let (file, _) = try? await session.download(from: url),
+              let ready = await Self.decode(file) else { return nil }
+        if started == generation { memory.setObject(ready, forKey: url as NSURL, cost: (ready.cgImage?.bytesPerRow ?? 0) * (ready.cgImage?.height ?? 0)) }
         return ready
+    }
+
+    /// Off the main thread: otherwise a large photo makes scrolling stutter.
+    private nonisolated static func decode(_ file: URL) async -> UIImage? {
+        defer { try? FileManager.default.removeItem(at: file) }
+        guard let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= maxBytes,
+              let source = CGImageSourceCreateWithURL(file as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
+              let header = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = header[kCGImagePropertyPixelWidth] as? Int, let height = header[kCGImagePropertyPixelHeight] as? Int,
+              width > 0, height > 0, width <= maxPixels / height else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true, kCGImageSourceThumbnailMaxPixelSize: side,
+        ]
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary).map { UIImage(cgImage: $0) }
     }
 }
 #endif

@@ -22,6 +22,8 @@ class HomeScreen: UIViewController {
         config = ChatConfig(core.config, language: strings.language)
         theme = ChatTheme(config: config, appTheme: core.options.theme)
         super.init(nibName: nil, bundle: nil)
+        // For the screen's whole life, hidden under a chat too: on return it must not show the previous person.
+        NotificationCenter.default.addObserver(self, selector: #selector(forgetVisitor), name: Core.visitorChanged, object: core)
     }
 
     @available(*, unavailable)
@@ -32,6 +34,9 @@ class HomeScreen: UIViewController {
 
     /// The core state or settings changed: the screen rereads its own.
     func refresh() {}
+
+    /// The visitor changed: the screen drops, in the same step, what it holds of the previous person.
+    @objc func forgetVisitor() {}
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -82,7 +87,7 @@ class HomeScreen: UIViewController {
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
-        core.onChange = { [weak self] in self?.coreChanged() }
+        core.listen(self, #selector(coreChanged), on: true)
         if !holdsConnection {
             holdsConnection = true
             core.chatDidAppear()
@@ -100,14 +105,12 @@ class HomeScreen: UIViewController {
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        // On leaving, the chat screen drops the core subscription after our `viewWillAppear`: we set it once more.
-        core.onChange = { [weak self] in self?.coreChanged() }
         refresh()
     }
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
-        // The subscription is not removed: the screen that closed us has already taken it.
+        core.listen(self, #selector(coreChanged), on: false)
         if holdsConnection {
             holdsConnection = false
             core.chatDidDisappear()
@@ -119,7 +122,7 @@ class HomeScreen: UIViewController {
         alignLabels(in: view)
     }
 
-    private func coreChanged() {
+    @objc private func coreChanged() {
         config = ChatConfig(core.config, language: strings.language)
         theme = ChatTheme(config: config, appTheme: core.options.theme)
         overrideUserInterfaceStyle = theme.style
@@ -153,11 +156,7 @@ class HomeScreen: UIViewController {
         navigationController?.pushViewController(ArticleViewController(core, slug: slug, title: title), animated: true)
     }
 
-    /// Outward only web, mail and phone; the app's handler (`onOpenURL`) goes first.
-    func open(_ url: URL) {
-        guard ["http", "https", "mailto", "tel"].contains(url.scheme?.lowercased() ?? "") else { return }
-        core.open(url)
-    }
+    func open(_ url: URL) { core.open(url) }
 
     // MARK: Details
 

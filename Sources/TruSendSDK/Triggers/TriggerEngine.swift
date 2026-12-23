@@ -60,7 +60,7 @@ final class TriggerEngine {
                 log(.debug, "triggers: \(fresh.triggers.count), unparsed \(fresh.dropped), not for apps: \(skipped.joined(separator: "; "))")
                 onLoad?()
             } catch {
-                log(.error, "triggers not loaded: \(error)")
+                log(.error, "triggers not loaded: \(error.logged)")
             }
         }
     }

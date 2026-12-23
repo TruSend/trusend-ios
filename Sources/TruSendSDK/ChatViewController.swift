@@ -96,6 +96,10 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate {
     private var arrivalEnd: DispatchWorkItem?
     /// The visitor under whom the screen read the draft (`Core.visitorEpoch`).
     private(set) lazy var visitorEpoch = core.visitorEpoch
+    private lazy var inputEpoch = core.inputEpoch
+    /// What the SDK itself presented over this screen: a visitor change closes exactly that, not the app's own sheet
+    /// over an embedded chat.
+    private weak var sdkSheet: UIViewController?
     /// The feed height toward whose bottom the scroll is now heading, and a flag that we are redirecting it.
     private var glideHeight: CGFloat = 0
     private var retargeting = false
@@ -187,17 +191,22 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate {
     required init?(coder: NSCoder) { fatalError() }
 
     var aiLabel: String { strings("ai.answer.label") }
+    private static var soundChoice: Bool?
     var soundOn: Bool {
         // The visitor's choice outranks the Portal setting; until they choose, `widget.soundEnabled` decides.
-        get { UserDefaults.standard.object(forKey: "ai.trusend.sdk.sound") as? Bool ?? config.soundEnabled }
-        set { UserDefaults.standard.set(newValue, forKey: "ai.trusend.sdk.sound") }
+        get { Self.soundChoice ?? UserDefaults.standard.object(forKey: Core.soundKey) as? Bool ?? config.soundEnabled }
+        set {
+            Self.soundChoice = newValue
+            // On disk only with storage consent, like everything the SDK keeps; without it, until the app is closed.
+            if core.auth.storedConsent { UserDefaults.standard.set(newValue, forKey: Core.soundKey) }
+        }
     }
 
     // MARK: Layout
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        _ = visitorEpoch
+        _ = (visitorEpoch, inputEpoch)
         // Selector-based: removed by the system with the screen. Unlike `onChange`, it also works while the screen is
         // covered by its own full-screen preview or camera.
         NotificationCenter.default.addObserver(self, selector: #selector(visitorChanged), name: Core.visitorChanged, object: core)
@@ -390,15 +399,15 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate {
             composer.setAttachments(pending)
             composerNotice = nil
         }
-        picker.onPick = { [unowned self] in attach($0) }
+        picker.onPick = { [unowned self] in attach($0, unreadable: $1) }
     }
 
     // MARK: Screen lifecycle
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
-        core.onChange = { [weak self] in self?.reload() }
-        core.onEphemeral = { [weak self] in self?.ephemeral($0) }
+        core.listen(self, #selector(reload), on: true)
+        core.listen(self, #selector(ephemeralArrived), to: Core.ephemeral, on: true)
         core.chatDidAppear()
         observers = [
             NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
@@ -429,8 +438,8 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate {
         super.viewDidDisappear(animated)
         if let destination, visitorEpoch == core.visitorEpoch { core.drafts[destination] = composer.text }
         stopTyping()
-        core.onChange = nil
-        core.onEphemeral = nil
+        core.listen(self, #selector(reload), on: false)
+        core.listen(self, #selector(ephemeralArrived), to: Core.ephemeral, on: false)
         core.chatDidDisappear()
         observers.forEach(NotificationCenter.default.removeObserver)
         observers = []
@@ -472,7 +481,7 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate {
 
     // MARK: State from the core
 
-    func reload() {
+    @objc func reload() {
         // In the same step as the visitor change: nothing can be sent from the previous person's screen after it.
         if visitorEpoch != core.visitorEpoch { forgetVisitor() }
         guard !reloading else { return reloadAgain = true }
@@ -537,10 +546,19 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate {
     /// next one, and the conversation is chosen again.
     private func forgetVisitor() {
         visitorEpoch = core.visitorEpoch
-        composer.text = ""
-        setReply(nil)
-        (pending, uploads) = ([], [])
+        // The second step, when the engine is emptied, leaves what was typed after the first: it is the next person's.
+        if inputEpoch != core.inputEpoch {
+            inputEpoch = core.inputEpoch
+            composer.text = ""
+            composerNotice = nil
+        }
+        // Picked files are deleted at both steps, so their cards go at both.
+        pending = []
         composer.setAttachments([])
+        composer.setAttachMenu(picker.menu(strings: strings, from: self, room: UploadRules.maxCount))
+        setReply(nil)
+        composer.forgetReply()
+        uploads = []
         (destination, chatID, pushedChatID, opened, startedHere) = (nil, nil, nil, false, false)
         (forms, collectAnswered, transcript, transcriptLoadedFor) = ([:], false, TranscriptState(), nil)
         transcriptRefresh?.cancel()
@@ -552,8 +570,35 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate {
         // No "typing stopped" for the previous conversation over the next visitor's socket.
         typingIdle?.cancel()
         lastTypingSent = .distantPast
+        // The next conversation opens like a new screen: at the first unread, without a sound for its whole history.
+        (didInitialScroll, stickToBottom, historyFailed, loadingEarlier) = (false, true, false, false)
+        awaitingEnd?.cancel()
+        (awaitingSince, awaitingEnd) = (nil, nil)
         media.forget()
         dismissVisitorSheets()
+        // The previous person's feed leaves the screen in the same step, on a hidden screen too: a redraw would
+        // otherwise wait for the next event, and a screen under a sheet may never get one.
+        guard isViewLoaded else { return }
+        apply(SyncEngine.ScreenState())
+        // The feed is empty and will open at its end: the "down" button of the previous one goes with it.
+        refreshDownButton()
+    }
+
+    /// Sheets of the SDK go through here: a visitor change closes them.
+    func show(_ sheet: UIViewController) {
+        sdkSheet = sheet
+        present(sheet, animated: true)
+    }
+
+    /// The visitor changed: the previous person's open file, article, picker with their photos and message menu do
+    /// not stay on screen.
+    private func dismissVisitorSheets() {
+        preview = nil
+        picker.generation += 1
+        collection?.contextMenuInteraction?.dismissMenu()
+        // From the presenting side: a share sheet opened over the preview goes away with it.
+        sdkSheet?.presentingViewController?.dismiss(animated: false)
+        sdkSheet = nil
     }
 
     private func apply(_ fresh: SyncEngine.ScreenState) {
@@ -601,13 +646,13 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate {
         guard !openerAsked, destination != nil, state.isSynced, chatID == nil || opened, core.triggers.isLoaded else { return }
         openerAsked = true
         let empty = feed.messages.isEmpty
-        Task {
+        Task { [epoch = core.visitorEpoch] in
             let choice = await core.triggers.choose(
                 chatIsEmpty: empty, chatIsActive: !empty && !feed.isClosed,
                 teamIsAvailable: config.isLoaded ? config.availability != .away : nil)
             // While selecting, the visitor may have written or a message may have arrived: the trigger's message is no
-            // longer apt.
-            guard let choice, feed.messages.isEmpty == empty, !state.outbox.contains(where: { $0.destination == destination }) else { return }
+            // longer apt. Nor is it after a visitor change: it was picked for the previous person.
+            guard let choice, epoch == core.visitorEpoch, feed.messages.isEmpty == empty, !state.outbox.contains(where: { $0.destination == destination }) else { return }
             switch choice.nudge.action {
             case .message(let text, _): opener = ProactiveOpener(triggerID: choice.nudge.id, text: text)
             case .collect(let fields): opener = ProactiveOpener(triggerID: choice.nudge.id, fields: fields)
@@ -652,6 +697,10 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate {
     }
 
     // MARK: Ephemeral events
+
+    @objc private func ephemeralArrived(_ note: Notification) {
+        (note.userInfo?["event"] as? UpdateEnvelope).map(ephemeral)
+    }
 
     private func ephemeral(_ event: UpdateEnvelope) {
         guard chatID != nil, event.chatID == chatID else { return }
@@ -977,9 +1026,11 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate {
     private func loadEarlier() {
         guard let chatID, !loadingEarlier, !state.historyExhausted, !historyFailed, state.isSynced else { return }
         loadingEarlier = true
-        Task {
-            do { try await core.engine.loadEarlier(chatID) } catch { historyFailed = true }
-            loadingEarlier = false
+        Task { [epoch = core.visitorEpoch] in
+            let failed = (try? await core.engine.loadEarlier(chatID)) == nil
+            // The visitor changed: the failure is the previous conversation's, the screen has been reset already.
+            guard epoch == core.visitorEpoch else { return }
+            (historyFailed, loadingEarlier) = (failed, false)
             reload()
         }
     }
@@ -1720,6 +1771,8 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate {
     func shownText(_ message: ChatMessage) -> String { core.translation.shown(message.id) ?? message.text }
 
     func setReply(_ message: ChatMessage?) {
+        // A menu or swipe that began before a visitor change still holds the previous person's message.
+        let message = message.flatMap { held in feed.messages.contains { $0.id == held.id } ? held : nil }
         replyTo = message
         composer.setReply(
             author: message.map { $0.isOwn ? strings("reply.you") : name(of: $0) },
@@ -1794,13 +1847,9 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate {
         if let page = sheet.sheetPresentationController {
             (page.detents, page.prefersGrabberVisible) = ([.medium(), .large()], true)
         }
-        present(sheet, animated: true)
+        show(sheet)
     }
 
-    func open(_ url: URL) {
-        // Outward only web, mail and phone; the app's handler goes first.
-        guard ["http", "https", "mailto", "tel"].contains(url.scheme?.lowercased() ?? "") else { return }
-        core.open(url)
-    }
+    func open(_ url: URL) { core.open(url) }
 }
 #endif

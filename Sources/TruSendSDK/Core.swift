@@ -30,10 +30,13 @@ final class Core {
     private(set) var config: OrgConfig?
     private(set) var status = ConnectionSupervisor.Status.idle
     private(set) var unreadCount = 0
-    /// Screens subscribe to changes: the journal, the outbox, the connection state.
-    var onChange: (() -> Void)?
+    /// Posted on every change a screen draws: the journal, the outbox, the connection state. A notification, not a
+    /// single slot: an embedded chat and an SDK sheet above it are both on screen.
+    static let changed = Notification.Name("ai.trusend.sdk.changed")
     /// Events without a journal for the open screen: typing, the AI answer stream, attachment processing.
-    var onEphemeral: ((UpdateEnvelope) -> Void)?
+    /// A typing or answer-stream event, in `userInfo["event"]`. A notification, not a slot: a chat embedded in the
+    /// app's screen and one opened over it both listen.
+    static let ephemeral = Notification.Name("ai.trusend.sdk.ephemeral")
     /// Unfinished text per conversation. Lives until the end of the launch: visitor text is not written to disk.
     var drafts: [OutgoingMessage.Destination: String] = [:]
     /// Forms the visitor has already answered in this launch: not shown a second time.
@@ -43,8 +46,11 @@ final class Core {
     /// Above zero while the engine still holds the previous visitor's conversations: from the switch until the engine
     /// is emptied. A counter, since two switches may overlap.
     private(set) var forgettingVisitor = 0
-    /// Posted in the same step as a visitor change and again once the engine is emptied. A chat screen listens for
-    /// its whole life: under a full-screen sheet it takes no `onChange`.
+    /// Grows only in the first step of a visitor change: what the next person types before the engine is emptied
+    /// stays theirs.
+    private(set) var inputEpoch = 0
+    /// Posted in the same step as a visitor change and again once the engine is emptied. Screens listen for their
+    /// whole life, hidden ones too.
     static let visitorChanged = Notification.Name("ai.trusend.sdk.visitorChanged")
     private var visibleChats = 0
     private var inForeground = true
@@ -59,7 +65,7 @@ final class Core {
         let api = PublicAPI(baseURL: PublicAPI.production, origin: origin, session: session)
         let gateway = Core.gateway
         self.init(
-            appID: appID, options: options, log: log, api: api, auth: Authenticator(appID: appID, api: api),
+            appID: appID, options: options, log: log, api: api, auth: Authenticator(appID: appID, api: api, secrets: KeychainStore(appID: appID), preferences: DefaultsStore(appID: appID)),
             bundleID: bundleID ?? "", makeTransport: { URLSessionWebSocketTransport(url: gateway, origin: origin, session: session) })
     }
 
@@ -77,13 +83,13 @@ final class Core {
         (self.supervisor, self.engine, self.commands) = (supervisor, engine, commands)
         (self.makeTransport, self.now, self.reconcileTimeout) = (makeTransport, now, reconcileTimeout)
         device = PushDevice(
-            appID: appID, api: api, secrets: auth.secrets, log: log, bundleID: bundleID,
+            appID: appID, api: api, secrets: auth.secrets, preferences: auth.preferences, log: log, bundleID: bundleID,
             locale: options.locale ?? Locale.preferredLanguages.first, environment: environment)
         hadConversation = auth.preferences.string(for: Self.hadConversationKey) != nil
         translation = TranslationState(stored: auth.preferences.string(for: Self.translationKey))
         verdicts = AnswerVerdicts(stored: auth.preferences.string(for: Self.verdictsKey))
         triggers = TriggerEngine(appID: appID, api: api, auth: auth, log: log)
-        triggers.onLoad = { [weak self] in self?.onChange?() }
+        triggers.onLoad = { [weak self] in self?.changed() }
         Self.purgeVisitorFiles()
 
         tasks = [
@@ -92,8 +98,11 @@ final class Core {
             Task { [weak self] in for await change in engine.changes { await self?.handle(change) } },
         ]
         // The network appeared: do not wait out the pause between attempts.
-        pathMonitor.pathUpdateHandler = { path in
-            if path.status == .satisfied { Task { await supervisor.retry() } }
+        pathMonitor.pathUpdateHandler = { [device] path in
+            guard path.status == .satisfied else { return }
+            Task { await supervisor.retry() }
+            // A logout made without network reaches the server now, not at the next launch.
+            Task { await device.flushUnbind() }
         }
         pathMonitor.start(queue: .global(qos: .utility))
         #if canImport(UIKit)
@@ -107,9 +116,9 @@ final class Core {
         let context = appContext
         enqueue { await engine.setAppContext(context) }
         enqueue { await engine.setCartLog { log(.info, $0) } }
-        // A logout that did not reach the server last time goes before any socket: otherwise the installation removal
-        // could arrive after the new visitor's registration.
-        enqueue { [device] in await device.flushUnbind() }
+        // A logout that did not reach the server last time. Outside the queue: the next visitor has an installation
+        // of their own, so the removal neither has to come first nor may hold up sending.
+        Task { [device] in await device.flushUnbind() }
         // Reconciliation is the next step of the main thread: an `identify` right after `configure` is queued earlier,
         // so the reconciled visitor is the signed-in one, not the anonymous one it replaced.
         Task { @MainActor [weak self] in self?.enqueue { [weak self] in await self?.reconcileIfDue() } }
@@ -192,7 +201,10 @@ final class Core {
     }
 
     /// A link from the chat: the app first; the browser if there is no handler or it declines.
+    /// The address comes from the conversation, so it is untrusted: outward only web, mail and phone, and the app's
+    /// handler gets nothing else either.
     func open(_ url: URL) {
+        guard ["http", "https", "mailto", "tel"].contains(url.scheme?.lowercased() ?? "") else { return }
         Task {
             if let handler = TruSend.onOpenURL, await handler(url) { return }
             #if canImport(UIKit)
@@ -233,7 +245,7 @@ final class Core {
     /// - Parameter sleep: pause before a retry, throws on task cancellation. Replaced in tests.
     func translate(
         _ items: [String: String], to target: String, chatID: Int64?,
-        sleep: @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(nanoseconds: UInt64($0 * 1e9)) }
+        sleep: @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(nanoseconds: $0.nanoseconds) }
     ) async throws -> [String: String] {
         let epoch = visitorEpoch
         var retries = 0
@@ -277,12 +289,24 @@ final class Core {
         // Translations are the previous visitor's texts. The "translate or not" answer stays: it is a device setting.
         translation.texts = [:]
         visitorEpoch += 1
+        inputEpoch += 1
         device.visitorChanged()
         cancelReconciliation()
         forgettingVisitor += 1
         // An open screen forgets the previous visitor in the same step, not on the next event from the socket.
         NotificationCenter.default.post(name: Self.visitorChanged, object: self)
-        onChange?()
+        changed()
+    }
+
+    /// The visitor's choice of the message sound, in `UserDefaults.standard`. On disk only with storage consent.
+    static let soundKey = "ai.trusend.sdk.sound"
+
+    private func changed() { NotificationCenter.default.post(name: Self.changed, object: self) }
+
+    /// A visible screen redraws on `changed`; `on: false` when it leaves the screen.
+    func listen(_ screen: AnyObject, _ selector: Selector, to name: Notification.Name = Core.changed, on: Bool) {
+        NotificationCenter.default.removeObserver(screen, name: name, object: self)
+        if on { NotificationCenter.default.addObserver(screen, selector: selector, name: name, object: self) }
     }
 
     /// Attachments the previous visitor opened or picked, and the images of their conversation, do not stay on the
@@ -310,15 +334,18 @@ final class Core {
     private func engineForgot() {
         visitorEpoch += 1
         forgettingVisitor -= 1
+        if forgettingVisitor == 0 { device.visitorArrived() }
         // Loads that were still running at the first step have finished or been cancelled by now.
         Self.purgeVisitorFiles()
         NotificationCenter.default.post(name: Self.visitorChanged, object: self)
-        onChange?()
+        changed()
     }
 
     func identify(_ provider: @escaping TokenProvider) {
         forgetVisitorInput()
         enqueue { [weak self, supervisor, engine, auth] in
+            // A reconciliation queued before the switch may have started since: it is the previous visitor's.
+            await self?.cancelReconciliation()
             // The anonymous socket is closed before the switch: a message sent during the merge would stay with the
             // anonymous.
             await supervisor.close()
@@ -337,14 +364,18 @@ final class Core {
     func logout() {
         forgetVisitorInput()
         verdicts = AnswerVerdicts() // ratings are a trace of the previous visitor; they stay on `identify`: keyed by chat
+        // What outlives the process goes in the same step, not when the queue gets to it: an app killed right after
+        // logout must not come back as the previous person.
+        auth.eraseStoredVisitor()
+        device.visitorLeft()
         enqueue { [weak self, supervisor, engine, auth] in
+            await self?.cancelReconciliation()
             await supervisor.close()
             await engine.reset()
             await self?.engineForgot()
             await auth.logout()
-            // The installation is removed on the server before the new socket: its registration binds it to the next
-            // visitor.
-            await self?.device.unbind()
+            // The previous visitor's installation is removed on the server; the next socket registers a new one.
+            await self?.device.flushUnbind()
             await self?.forgetReconciliation(conversation: true)
             await self?.triggers.visitorChanged(forget: true)
             await self?.reopen()
@@ -384,6 +415,7 @@ final class Core {
     /// The record of trigger impressions and the "had a conversation" flag follow consent; with it, triggers are
     /// requested right away while the chat is open.
     private func consentChanged(_ granted: Bool) async {
+        if !granted { UserDefaults.standard.removeObject(forKey: Self.soundKey) }
         triggers.consentChanged()
         if visibleChats > 0 { triggers.load() }
         if !granted { hadConversation = false }
@@ -428,7 +460,9 @@ final class Core {
         inForeground = foreground
         triggers.setForeground(foreground)
         syncConnection()
-        if foreground { enqueue { [weak self] in await self?.reconcileIfDue() } }
+        guard foreground else { return }
+        Task { [device] in await device.flushUnbind() }
+        enqueue { [weak self] in await self?.reconcileIfDue() }
     }
 
     /// The connection lives only while the chat is on screen and the app is not in the background.
@@ -451,20 +485,21 @@ final class Core {
         switch event {
         case .opened(let connection):
             await engine.attach(SyncChannel(connection))
-            // After every SETUP, reconnects included. The event stream does not wait for a response.
-            Task { [device] in await device.register(on: connection) }
+            // After every SETUP, reconnects included. The event stream does not wait for a response. Not in the
+            // middle of a visitor change: this socket is still the previous person's.
+            if forgettingVisitor == 0 { Task { [device] in await device.register(on: connection) } }
         case .status(let new):
             status = new
             // Settings that did not arrive without network are requested again along with the connection: otherwise
             // the screen would stay without color, status and Help Center until the next opening.
             if new == .open, config == nil { loadConfig() }
             if case .refused(let refusal) = new { log(.error, "sign-in refused: \(refusal)") } else { log(.info, "connection: \(new)") }
-            onChange?()
+            changed()
         }
     }
 
     private func handle(_ change: SyncEngine.Change) async {
-        if case .ephemeral(let event) = change { onEphemeral?(event) }
+        if case .ephemeral(let event) = change { NotificationCenter.default.post(name: Self.ephemeral, object: self, userInfo: ["event": event]) }
         if change == .chats {
             // Only an open chat sets the flag: reconciliation has its own response, and the list in memory may be
             // stale.
@@ -484,10 +519,10 @@ final class Core {
             let failed = await engine.outbox.reduce(into: [String: OutgoingMessage.Failure]()) { result, draft in
                 if case .failed(let why) = draft.state { result[draft.id] = why }
             }
-            for (id, why) in failed where !reportedFailures.contains(id) { log(.error, "message not sent: \(why)") }
+            for (id, why) in failed where !reportedFailures.contains(id) { log(.error, "message not sent: \(why.logged)") }
             reportedFailures = Set(failed.keys)
         }
-        onChange?()
+        changed()
     }
     private var reportedFailures: Set<String> = []
 
@@ -504,7 +539,9 @@ final class Core {
     /// A notification reached the app's code: `unread` is the last known number for its chat.
     /// A repeat with the same `notificationId` is not counted a second time.
     func pushReceived(_ payload: PushPayload) {
-        guard case .message(let id, let chatID, let unread?) = payload, received.insert(id) else { return }
+        // While the previous visitor's installation is still on the server, a notification may be theirs: its number
+        // does not go into the next person's counter.
+        guard !device.unbindPending, case .message(let id, let chatID, let unread?) = payload, received.insert(id) else { return }
         enqueue { [engine] in await engine.noteUnread(chatID, unread) }
     }
 
@@ -555,7 +592,8 @@ final class Core {
         // `configure` is also called from `App.init`, when `UIApplication` does not exist yet.
         guard UIApplication.shared.applicationState != .background else { return }
         #endif
-        guard known, hadConversation, visibleChats == 0, inForeground, clientRefusal == nil, reconciliation == nil,
+        // Not in the middle of a visitor change: the token in memory is still the previous person's.
+        guard known, forgettingVisitor == 0, hadConversation, visibleChats == 0, inForeground, clientRefusal == nil, reconciliation == nil,
               reconciledAt.map({ now().timeIntervalSince($0) >= Self.reconcileInterval }) ?? true else { return }
         // Counted from the attempt: a failure is not retried until the next reason, and a reason is at most once per
         // 5 minutes.
@@ -575,7 +613,7 @@ final class Core {
                 return
             }
             let left = max(0, reconcileTimeout - Date().timeIntervalSince(begun))
-            let previews = await Self.fetchPreviews(auth, device, makeTransport, timeout: left)
+            let previews = await Self.fetchPreviews(auth, device, visitor: device.epoch, makeTransport, timeout: left)
             guard !Task.isCancelled, started == self.visitorEpoch else { return }
             self.reconciliation = nil
             // Failure: the counter is left alone, nothing is shown to the visitor.
@@ -592,14 +630,14 @@ final class Core {
     /// Token, socket, `chats.previews`, close the socket. Does not subscribe to `updates`; `sdk.device.register`
     /// goes out, as after any SETUP. `nil` — refusal, disconnect or no response within `timeout`.
     private nonisolated static func fetchPreviews(
-        _ auth: Authenticator, _ device: PushDevice, _ makeTransport: @escaping @Sendable () -> any WebSocketTransport,
-        timeout: TimeInterval
+        _ auth: Authenticator, _ device: PushDevice, visitor: Int,
+        _ makeTransport: @escaping @Sendable () -> any WebSocketTransport, timeout: TimeInterval
     ) async -> Data? {
         let work = Task { () -> Data? in
             guard let token = try? await auth.token(), !Task.isCancelled else { return nil }
             let connection = RSocketConnection(transport: makeTransport(), token: token)
             await connection.start()
-            async let registered: Void = device.register(on: connection)
+            async let registered: Void = device.register(on: connection, visitor: visitor)
             let reply = try? await connection.request("chats.previews", Data(#"{"limit":50}"#.utf8))
             await registered
             await connection.close()
@@ -628,12 +666,12 @@ final class Core {
                 clientRefusal = nil
             } catch APIError.unsupported(let reason) {
                 clientRefusal = reason
-                log(.error, "chat is disabled for this client by the server, reason: \(reason)")
+                log(.error, "chat is disabled for this client by the server, reason: \(Optional(reason).loggedCode)")
             } catch {
-                log(.error, "organization config not loaded: \(error)")
+                log(.error, "organization config not loaded: \(error.logged)")
             }
             configRequest = nil
-            onChange?()
+            changed()
         }
     }
 

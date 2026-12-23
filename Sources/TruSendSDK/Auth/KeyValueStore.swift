@@ -8,10 +8,18 @@ protocol KeyValueStore: Sendable {
     @discardableResult func set(_ value: String?, for key: String) -> Bool
 }
 
-/// Keychain: the anonymous `visitorId`. The value does not go into backups or to other devices.
-/// The Keychain survives app deletion, so the value's owner checks it against consent from `DefaultsStore`.
+/// Keychain: the anonymous `visitorId` and the push installation. The values do not go into backups or to other
+/// devices. The Keychain survives app deletion, so the values' owners check them against consent from `DefaultsStore`.
 struct KeychainStore: KeyValueStore {
-    var service = "ai.trusend.sdk"
+    /// Per app and organization: apps of one team that share a keychain group do not share a visitor, and a second
+    /// `appId` in the same app starts clean.
+    let service: String
+
+    init(appID: String) {
+        service = "ai.trusend.sdk.\(Bundle.main.bundleIdentifier ?? "").\(appID)"
+        // Builds before the first release kept the values under one service for every app: they are not left behind.
+        SecItemDelete([kSecClass: kSecClassGenericPassword, kSecAttrService: "ai.trusend.sdk"] as CFDictionary)
+    }
 
     func string(for key: String) -> String? {
         var query = base(key)
@@ -39,7 +47,7 @@ struct KeychainStore: KeyValueStore {
 
 /// Own `UserDefaults` suite: the consent decision. Removed together with the app.
 struct DefaultsStore: KeyValueStore {
-    var suite = "ai.trusend.sdk"
+    var suite: String
 
     func string(for key: String) -> String? {
         UserDefaults(suiteName: suite)?.string(forKey: key)
@@ -49,5 +57,14 @@ struct DefaultsStore: KeyValueStore {
         guard let defaults = UserDefaults(suiteName: suite) else { return false }
         defaults.set(value, forKey: key)
         return true
+    }
+}
+
+extension DefaultsStore {
+    /// One suite per organization: consent given to one is not consent to another.
+    init(appID: String) {
+        self.init(suite: "ai.trusend.sdk." + appID.filter { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" })
+        // The suite of the versions that kept one for every organization.
+        UserDefaults.standard.removePersistentDomain(forName: "ai.trusend.sdk")
     }
 }

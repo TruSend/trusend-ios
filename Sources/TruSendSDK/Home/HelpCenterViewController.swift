@@ -167,6 +167,15 @@ final class HelpCenterViewController: HomeScreen, UITextFieldDelegate {
         }
     }
 
+    /// The typed question and the AI answer to it are the previous person's.
+    override func forgetVisitor() {
+        guard isViewLoaded else { return }
+        searchTask?.cancel()
+        closeAnswer()
+        (field.text, search) = (nil, .idle)
+        render()
+    }
+
     private func closeAnswer() {
         answerTask?.cancel()
         answerCard?.removeFromSuperview()
