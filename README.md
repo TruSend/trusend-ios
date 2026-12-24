@@ -168,6 +168,40 @@ What you need:
 Notifications that are not from TruSend are never touched by the SDK. No notification extension is
 required.
 
+Things to know:
+
+- **Token.** Call `setPushToken` on every launch, the same way you call
+  `registerForRemoteNotifications`: an unchanged token makes no request. Pass `nil` only when your
+  app turns notifications off itself (`unregisterForRemoteNotifications`): the device stops
+  receiving them. Do not pass `nil` from `didFailToRegisterForRemoteNotificationsWithError`: the
+  previous token is still valid.
+- **Tap that launches the app.** `handlePushTap` presents the conversation as a sheet over the
+  view controller you pass, with Home under it. If your root screen appears later (a splash
+  screen, a sign-in), keep `userInfo` and call `handlePushTap` once the screen is there.
+- **Unread counter.** `unreadCount` and `onUnreadCountChange` also change while the chat is
+  closed: from a notification passed to `handlePushReceived` or `handlePushTap`, at launch and on
+  return to the foreground. The app icon badge is yours: TruSend never sets it. If you keep your
+  own number there, add `TruSend.unreadCount` to it.
+- **In the foreground.** What `willPresent` returns is your decision. While the visitor is
+  connected, that is while an SDK screen is open, TruSend holds the notification back, and it is
+  not sent at all if the reply is read meanwhile.
+- **Text and language.** By default a notification does not carry the reply text, only a short
+  line such as "You have a new message": showing the text is a setting of your TruSend
+  organization. The line is in the language from `Options.locale` or, without it, the first
+  preferred language of the device, when it is English, German, Spanish, French or Russian;
+  otherwise in your organization's fallback language or in English.
+- **Environment.** The SDK tells TruSend which APNs environment the build uses: sandbox for a
+  build run from Xcode, production for TestFlight, App Store and Ad Hoc. There is nothing to set
+  in the app.
+- **Firebase Messaging, OneSignal and similar SDKs.** TruSend needs the APNs token, the `Data`
+  from `didRegisterForRemoteNotificationsWithDeviceToken`, not an FCM registration token. Give it
+  to both: `Messaging.messaging().apnsToken = deviceToken` and `TruSend.setPushToken(deviceToken)`.
+  If such an SDK replaces the delegate methods, make sure your `willPresent` and `didReceive` are
+  still called.
+- **Other TruSend notifications.** A test notification opens only the app. A notification of a
+  type this SDK version does not know is still recognised by `isTruSendPush`, and the SDK does
+  nothing with it.
+
 To deliver notifications the SDK registers the app installation under a random identifier and
 keeps it in the Keychain: it is what lets the SDK stop the notifications again. A new one is made
 for every visitor and after the app is reinstalled, so it does not connect the person who signed
