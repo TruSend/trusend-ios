@@ -312,16 +312,55 @@ extension ChatViewController {
         }
     }
 
-    /// The answer to a trigger form is a regular visitor message; an empty optional form just leaves the screen.
+    /// A trigger form's answers go to the visitor's contact first (`chat.trigger.collect.submit`), then to the team as
+    /// a regular visitor message: the chat, the route, one message. Whatever got no answer is repeated by sending the
+    /// form again: the chat is there by then, and the route takes the same values twice. An empty optional form just
+    /// leaves the screen.
     func submitCollect() {
-        guard let opener else { return }
+        guard let opener, forms["collect"]?.isBusy != true else { return }
         let errors = problems(opener.fields.map { ($0.id, $0.type.uppercased(), $0.required) }, in: "collect")
         guard errors.isEmpty else { return updateForm("collect") { $0.errors = errors } }
-        let text = ProactiveOpener.answer(opener.fields, forms["collect"]?.values ?? [:])
-        if !text.isEmpty {
-            guard let destination else { return core.retryConnection() }
+        let values = forms["collect"]?.values ?? [:]
+        let text = ProactiveOpener.answer(opener.fields, values)
+        guard !text.isEmpty else { return closeCollect() }
+        guard let destination else { return core.retryConnection() }
+        let answers = ProactiveOpener.answers(opener.fields, values)
+        updateForm("collect") { ($0.errors, $0.note, $0.isBusy) = ([:], nil, true) }
+        Task { [epoch = core.visitorEpoch] in
+            var toCorrect: [String: String] = [:], unanswered = false
+            // Ids and codes only in the log: the values are the visitor's contacts.
+            let refused = { (code: String?) in TruSend.log(.error, "trigger form \(opener.triggerID): not saved to the contact (\(code.loggedCode))") }
+            if !answers.isEmpty {
+                do {
+                    let chatID = try await core.engine.chatID(for: destination)
+                    let reply = try await core.call("chat.trigger.collect.submit", ["chatId": chatID, "triggerId": opener.triggerID, "answers": answers])
+                    if reply.bool("accepted") != true { refused(reply.string("errorCode")) }
+                    toCorrect = ProactiveOpener.corrections(reply, asked: answers)
+                } catch SyncError.refused(_, let code) {
+                    refused(code)
+                } catch SyncError.malformed {
+                    refused(nil)
+                } catch RSocketError.remote(let remote) where remote.gateway?.retryable != true {
+                    refused(remote.gateway?.code)
+                } catch {
+                    unanswered = true // drop, timeout, no connection: the same step again is safe
+                }
+            }
+            // The cross, another trigger or another visitor while the server was answering: the form is not this one.
+            guard epoch == core.visitorEpoch, self.opener == opener, !collectAnswered else { return }
+            guard !unanswered, toCorrect.isEmpty else {
+                return updateForm("collect") { form in
+                    form.isBusy = false
+                    form.errors = toCorrect.mapValues { strings($0) }
+                    if unanswered { form.note = strings("error.general") }
+                }
+            }
             post(text, to: destination, proactive: takeProactive())
+            closeCollect()
         }
+    }
+
+    private func closeCollect() {
         collectAnswered = true
         stickToBottom = true
         render()
@@ -344,13 +383,11 @@ extension ChatViewController {
             var rejected: [String: String] = [:]
             for error in reply?.objects("errors") ?? [] {
                 guard let field = error.string("fieldId") else { continue }
-                switch error.string("code") {
-                case "INVALID_EMAIL": rejected[field] = strings("prechat.error.email")
-                case "INVALID_PHONE": rejected[field] = strings("prechat.error.phone")
-                case "OPTION_NOT_ALLOWED": rejected[field] = strings("error.validation")
+                let code = error.string("code") ?? ""
                 // Other codes are about organization settings: the visitor can't fix them, the form counts as
                 // accepted.
-                default: break
+                if let key = code == "OPTION_NOT_ALLOWED" ? "error.validation" : FieldRefusal.correctable[code] {
+                    rejected[field] = strings(key)
                 }
             }
             if reply?.bool("accepted") == true, rejected.isEmpty {

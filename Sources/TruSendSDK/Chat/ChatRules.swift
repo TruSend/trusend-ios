@@ -383,6 +383,43 @@ struct ProactiveOpener: Equatable {
             return value.isEmpty ? nil : "\(field.label): \(value)"
         }.joined(separator: "\n")
     }
+
+    /// The same answers for `chat.trigger.collect.submit`, which saves them on the visitor's contact. The server's
+    /// caps, counted its way, in UTF-16 units: 10 answers, a `fieldId` up to 100, a value up to 500. Empty ones are
+    /// skipped.
+    static func answers(_ fields: [Field], _ values: [String: String]) -> [[String: String]] {
+        let filled = fields.compactMap { field -> [String: String]? in
+            var value = (values[field.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !value.isEmpty, field.id.utf16.count <= 100 else { return nil }
+            while value.utf16.count > 500 { value.removeLast() }
+            return ["fieldId": field.id, "value": value]
+        }
+        return Array(filled.prefix(10))
+    }
+
+    /// What the visitor has to correct after the route answered: field → string key. Any other refusal — the trigger
+    /// was switched off, an operator's value has priority — is the same however often the form is sent, so it is
+    /// not listed and the answers go on to the team as a message.
+    static func corrections(_ reply: [String: Any], asked: [[String: String]]) -> [String: String] {
+        var keys: [String: String] = [:]
+        for error in reply.objects("errors") {
+            guard let field = error.string("fieldId"), asked.contains(where: { $0["fieldId"] == field }),
+                  let key = error.string("code").flatMap({ FieldRefusal.correctable[$0] }) else { continue }
+            keys[field] = key
+        }
+        return keys
+    }
+}
+
+/// Field refusals the visitor can do something about, as string keys: one table for the pre-chat form and the
+/// trigger form, which share the server's response.
+enum FieldRefusal {
+    static let correctable = [
+        "INVALID_EMAIL": "prechat.error.email",
+        "INVALID_PHONE": "prechat.error.phone",
+        // No `+`, and the organization's time zone does not tell the country.
+        "PHONE_COUNTRY_CODE_REQUIRED": "prechat.error.phoneCountry",
+    ]
 }
 
 /// Product tile button: native client spec, section 14.

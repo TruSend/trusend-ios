@@ -48,19 +48,21 @@ enum FormCards {
         UI.Close(label: screen.strings("common.close")) { [unowned screen] in screen.dismissForm(row) }
     }
 
-    /// The form of a `COLLECT_DATA` trigger: organization fields, sent as a single visitor message.
+    /// The form of a `COLLECT_DATA` trigger: organization fields, saved on the contact and sent as a single visitor
+    /// message.
     static func collect(_ fields: [ProactiveOpener.Field], _ screen: ChatViewController) -> UIView {
         let strings = screen.strings
+        let state = screen.forms["collect"] ?? FormState()
         let list = fields.map { field -> FormField in
             let type = ["EMAIL", "PHONE"].contains(field.type.uppercased()) ? field.type.uppercased() : "TEXT"
             return FormField(
                 name: field.id, label: field.label, type: type, required: field.required,
                 placeholder: type == "EMAIL" ? strings("prechat.placeholder.email") : type == "PHONE" ? strings("prechat.placeholder.phone") : nil)
         }
-        let submit = FormFieldsView.Submit(label: strings("offline.submit")) { [unowned screen] in screen.submitCollect() }
-        return UI.formCard(icon: "list.clipboard", close: closing(.collect, screen), [
-            UI.label(strings("proactive.collectInvitation"), .subheadline, weight: .medium), FormFieldsView(list, key: "collect", screen: screen, submit: submit),
-        ])
+        let submit = FormFieldsView.Submit(label: strings("offline.submit"), busy: state.isBusy) { [unowned screen] in screen.submitCollect() }
+        var parts: [UIView] = [UI.label(strings("proactive.collectInvitation"), .subheadline, weight: .medium), FormFieldsView(list, key: "collect", screen: screen, submit: submit)]
+        if let note = state.note { parts.append(UI.error(note)) }
+        return UI.formCard(icon: "list.clipboard", close: closing(.collect, screen), parts)
     }
 
     static func transcript(_ screen: ChatViewController) -> UIView {
