@@ -1,11 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.1.2
 
 - Answers to a trigger form are saved on the visitor's contact before they are sent to the team; an
   email or phone number the server cannot accept is marked under its field and the form stays open
 - A phone number without a country code gets a hint to add it, in the trigger form and the pre-chat
   form
+- Documentation: App Store privacy answers and bridge examples for React Native and Flutter, in
+  `Docs` and `Examples`
 
 ## 0.1.1
 

@@ -22,7 +22,7 @@ Or in `Package.swift`:
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/TruSend/trusend-ios", from: "0.1.1"),
+    .package(url: "https://github.com/TruSend/trusend-ios", from: "0.1.2"),
 ],
 targets: [
     .target(name: "YourApp", dependencies: [.product(name: "TruSendSDK", package: "trusend-ios")]),
@@ -41,6 +41,14 @@ targets: [
    - `NSPhotoLibraryAddUsageDescription` — needed for "Save Image" in the image viewer
 
    Picking photos uses the system picker and asks for no permission.
+
+Two things that stop the chat from opening, both reported in the [log](#options-and-logging):
+
+- **Plan.** The mobile SDK is part of the paid plans. On an organization without one the chat does
+  not open and the log says `the server refused this client (PLAN)`.
+- **Another bundle ID.** A debug or test build with its own bundle ID (`com.acme.Shop.debug`) is a
+  different app with a different host. Add that host as well, or allow it in the Portal from the
+  list of refused hosts, where it appears after the first attempt.
 
 ## Quick start
 
@@ -300,6 +308,25 @@ are sent as they are.
 Images, files and Help Center articles are loaded without cookies and without a disk cache. A file the
 visitor opened or picked to send stays in the app's temporary folder until the visitor changes, the
 next `configure`, or the system cleans it. An article may embed pictures from other sites, and those sites then see the request.
+
+## React Native and Flutter
+
+There are no ready-made packages for them yet. A small bridge is enough, and working examples are
+in the repository:
+
+- [React Native](Docs/react-native.md)
+- [Flutter](Docs/flutter.md)
+
+## App Store privacy answers
+
+What to declare under **App Privacy** in App Store Connect and what to mention in your privacy
+policy: [Docs/app-privacy.md](Docs/app-privacy.md).
+
+## Versions
+
+The package follows semantic versioning; until 1.0 a minor version may change the API. An update
+reaches your users only when you ship a new version of your app, so [CHANGELOG.md](CHANGELOG.md)
+marks the fixes worth taking soon.
 
 ## License
 
