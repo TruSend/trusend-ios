@@ -112,3 +112,47 @@ struct L10n: Sendable {
         }
     }
 }
+
+// MARK: Dates
+
+extension L10n {
+    func clock(_ date: Date) -> String { format(date) { ($0.timeStyle, $0.dateStyle) = (.short, .none) } }
+    func day(_ date: Date) -> String { format(date) { ($0.dateStyle, $0.timeStyle) = (.medium, .none) } }
+
+    private func format(_ date: Date, _ setup: (DateFormatter) -> Void) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = locale
+        setup(formatter)
+        return formatter.string(from: date)
+    }
+
+    /// Time of a list row: today — clock time, yesterday — the word, within a week — weekday, earlier — date.
+    func age(_ date: Date) -> String {
+        switch ConversationRow.age(of: date) {
+        case .justNow: self("time.justNow")
+        case .time: clock(date)
+        case .yesterday: self("time.yesterday")
+        case .weekday: format(date) { $0.setLocalizedDateFormatFromTemplate("EEE") }
+        case .date: format(date) { $0.setLocalizedDateFormatFromTemplate("dMMM") }
+        }
+    }
+
+    /// "We usually reply in…" for the Portal value; unknown value — no line.
+    func replyTime(_ value: String?) -> String? {
+        guard let value else { return nil }
+        let text = self("home.replyTime.\(value.lowercased())")
+        return text.hasPrefix("home.") ? nil : self("home.replyTime", text)
+    }
+
+    /// "We'll be back tomorrow at 10:00": within a week as a weekday, further out as a date.
+    func backAt(_ date: Date) -> String {
+        guard date.timeIntervalSinceNow < 6 * 24 * 3600 else { return self("presence.backAt.date", day(date)) }
+        // The system writes "Tomorrow" with a capital, and here it is mid-sentence. A weekday comes as the language
+        // writes it: "Wednesday", "Mittwoch", "среда".
+        let relative = Calendar.current.isDateInToday(date) || Calendar.current.isDateInTomorrow(date)
+        let name = relative
+            ? format(date) { ($0.dateStyle, $0.doesRelativeDateFormatting) = (.medium, true) }.lowercased(with: locale)
+            : format(date) { $0.setLocalizedDateFormatFromTemplate("EEEE") }
+        return self("presence.backAt.day", name, clock(date))
+    }
+}

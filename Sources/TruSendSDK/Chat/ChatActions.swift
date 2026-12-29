@@ -32,10 +32,7 @@ extension ChatViewController {
             }
             // The visitor changed while the chat was being created: nothing is uploaded.
             guard isCurrent(id) else { return }
-            if chatID == nil {
-                chatID = chat
-                reload()
-            }
+            if chatID == nil { reload() }
             let waiting = uploads.first { $0.id == id }?.items.indices.filter { uploads.first { $0.id == id }?.items[$0].mediaID == nil } ?? []
             // No more than three files at once: the phone's network is shared between them.
             await withTaskGroup(of: Void.self) { group in

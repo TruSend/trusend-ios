@@ -68,6 +68,8 @@ actor RSocketConnection {
     private var streams: [UInt32: OpenStream] = [:]
     private var lastReceived = RSocketConnection.now()
     private var endWaiters: [CheckedContinuation<RSocketError, Never>] = []
+    private var isSetUp = false
+    private var setupWaiters: [CheckedContinuation<Bool, Never>] = []
     private(set) var end: RSocketError?
 
     init(
@@ -97,6 +99,7 @@ actor RSocketConnection {
                     self.finish(.dropped(Self.describe(error)))
                     return
                 }
+                self.setupSent()
             }
         })
         tasks.append(Task { [transport] in
@@ -166,6 +169,20 @@ actor RSocketConnection {
     func waitForEnd() async -> RSocketError {
         if let end { return end }
         return await withCheckedContinuation { endWaiters.append($0) }
+    }
+
+    /// Waits for SETUP to leave. The system holds messages back until the WebSocket handshake completes, so this is
+    /// also the end of the handshake. `false`: the connection ended first.
+    func waitForSetup() async -> Bool {
+        if isSetUp || end != nil { return isSetUp }
+        return await withCheckedContinuation { setupWaiters.append($0) }
+    }
+
+    private func setupSent() {
+        guard !isSetUp, end == nil else { return }
+        isSetUp = true
+        setupWaiters.forEach { $0.resume(returning: true) }
+        setupWaiters = []
     }
 
     // MARK: Incoming frames
@@ -277,6 +294,8 @@ actor RSocketConnection {
         streams = [:]
         endWaiters.forEach { $0.resume(returning: reason) }
         endWaiters = []
+        setupWaiters.forEach { $0.resume(returning: false) }
+        setupWaiters = []
     }
 
     /// Monotonic time that keeps running while the device sleeps: otherwise the connection would look alive after

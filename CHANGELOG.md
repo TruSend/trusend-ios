@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.1.3
+
+- The chat no longer stays empty after the first message when another screen covered it while the
+  message was being sent
+- Text typed before a required sign-in stays in the field after `identify`; picked files do not
+- Delivered notifications are also removed when the token closure starts returning another person's
+  token without `identify` or `logout()`
+- Without network the connection status no longer flickers on every attempt, and organization
+  settings that failed to load are requested again once the connection is back
+- The first message of a trigger is not announced a second time as a new one when the server adds
+  its copy to the conversation
+- A quoted AI message is signed with the same name as in the conversation
+- "Back Wednesday at 9:00": the weekday keeps the case of the language
+
 ## 0.1.2
 
 - Answers to a trigger form are saved on the visitor's contact before they are sent to the team; an

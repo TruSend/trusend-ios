@@ -828,6 +828,16 @@ actor SyncEngine {
         try await resolve(destination, generation)
     }
 
+    /// The chat behind a screen's destination, once it exists. Kept after the first message has left the outbox: a
+    /// screen that was covered meanwhile finds its conversation too.
+    func knownChat(_ destination: OutgoingMessage.Destination) -> Int64? {
+        switch destination {
+        case .chat(let id): id
+        case .first: firstChatID
+        case .new(let key): createdChats[key]
+        }
+    }
+
     // MARK: Requests
 
     private func call(_ route: String, _ body: [String: Any], _ generation: Int) async throws -> Reply {

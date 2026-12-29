@@ -6,9 +6,10 @@ actor ConnectionSupervisor {
     enum Status: Equatable, Sendable {
         /// No connection needed: the chat is closed or the app is in the background.
         case idle
-        /// Requesting a token.
+        /// Requesting a token, then the WebSocket handshake.
         case connecting
-        /// Socket open, SETUP sent. The protocol has no SETUP acknowledgement: success shows in the first response.
+        /// The handshake is over, SETUP sent. The protocol has no SETUP acknowledgement: success shows in the first
+        /// response.
         case open
         /// Pause before a retry.
         case waiting
@@ -20,7 +21,8 @@ actor ConnectionSupervisor {
 
     enum Event: Sendable {
         case status(Status)
-        /// A new connection. The receiver immediately subscribes to `updates` and catches up (section 4).
+        /// A new connection. The receiver immediately subscribes to `updates` and catches up (section 4): the requests
+        /// leave as soon as the handshake is over.
         case opened(RSocketConnection)
     }
 
@@ -117,11 +119,12 @@ actor ConnectionSupervisor {
             let opened = RSocketConnection(transport: makeTransport(), token: token)
             connection = opened
             await opened.start()
-            // `close()` came while the socket was opening: no "open" status for a connection that is already closed.
+            // `close()` came while the socket was opening: nobody needs a connection that is already closed.
             guard wanted, !Task.isCancelled, connection === opened else { return }
             let openedAt = Date()
-            set(.open)
             eventFeed.yield(.opened(opened))
+            // Without network a socket is created on every attempt too, and an earlier "open" would blink.
+            Task { if await opened.waitForSetup(), connection === opened { set(.open) } }
             let renewal = Task { await self.renew(opened, token) }
             let end = await opened.waitForEnd()
             renewal.cancel()

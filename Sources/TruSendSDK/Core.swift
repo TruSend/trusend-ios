@@ -49,11 +49,16 @@ final class Core {
     /// Grows only in the first step of a visitor change: what the next person types before the engine is emptied
     /// stays theirs.
     private(set) var inputEpoch = 0
+    /// Anonymous access is off, and the chat asks to sign in, promising to keep the text. Not the status itself: a new
+    /// attempt asks for the token again while the promise is still on screen.
+    private var isSignInRequired = false
     /// `visitorId` this visitor's article ratings go with, set by the first of them; see `feedbackVisitor`.
     var ratingVisitor: UUID?
     /// Posted in the same step as a visitor change and again once the engine is emptied. Screens listen for their
     /// whole life, hidden ones too.
     static let visitorChanged = Notification.Name("ai.trusend.sdk.visitorChanged")
+    /// Takes the SDK's delivered notifications out of Notification Center. Set by the facade: a test process has none.
+    var hideNotifications: @MainActor () -> Void = {}
     private var visibleChats = 0
     private var inForeground = true
     private(set) var appContext = AppContext.current()
@@ -289,19 +294,22 @@ final class Core {
     /// The draft and the answered-form marks belong to the person, not the device: the next visitor does not get them.
     /// Responses to the previous visitor's requests are dropped after this: device registration, counter
     /// reconciliation.
-    private func forgetVisitorInput() {
+    private func forgetVisitorInput(keepsText: Bool = false) {
         forgettingVisitor += 1
         device.visitorChanged()
-        dropVisitorInput()
+        dropVisitorInput(keepsText: keepsText)
     }
 
-    private func dropVisitorInput() {
-        (drafts, answeredForms, ratingVisitor) = ([:], [], nil)
+    private func dropVisitorInput(keepsText: Bool = false) {
+        if !keepsText {
+            drafts = [:]
+            inputEpoch += 1
+        }
+        (answeredForms, ratingVisitor) = ([], nil)
         Self.purgeVisitorFiles()
         // Translations are the previous visitor's texts. The "translate or not" answer stays: it is a device setting.
         translation.forgetTexts()
         visitorEpoch += 1
-        inputEpoch += 1
         cancelReconciliation()
         // An open screen forgets the previous visitor in the same step, not on the next event from the socket.
         NotificationCenter.default.post(name: Self.visitorChanged, object: self)
@@ -352,7 +360,9 @@ final class Core {
     }
 
     func identify(_ provider: @escaping TokenProvider) {
-        forgetVisitorInput()
+        // There was no previous visitor then: the text belongs to the person who has just signed in to send it.
+        forgetVisitorInput(keepsText: isSignInRequired)
+        isSignInRequired = false
         enqueue { [weak self, supervisor, engine, auth] in
             // A reconciliation queued before the switch may have started since: it is the previous visitor's.
             await self?.cancelReconciliation()
@@ -374,6 +384,7 @@ final class Core {
 
     func logout() {
         forgetVisitorInput()
+        hideNotifications()
         // Nothing of the previous visitor is read after the unlock.
         if unread {
             unread = false
@@ -549,6 +560,11 @@ final class Core {
             if forgettingVisitor == 0 { Task { [device] in await device.register(on: connection) } }
         case .status(let new):
             status = new
+            switch new {
+            case .refused(let refusal): isSignInRequired = refusal == .signInRequired
+            case .open: isSignInRequired = false
+            default: break
+            }
             // Settings that did not arrive without network are requested again along with the connection: otherwise
             // the screen would stay without color, status and Help Center until the next opening.
             if new == .open, config == nil { loadConfig() }
@@ -563,6 +579,7 @@ final class Core {
         if change == .visitor, forgettingVisitor == 0 {
             dropVisitorInput()
             triggers.visitorChanged(forget: false)
+            hideNotifications()
         }
         if case .ephemeral(let event) = change { NotificationCenter.default.post(name: Self.ephemeral, object: self, userInfo: ["event": event]) }
         if change == .chats {
@@ -730,15 +747,20 @@ final class Core {
     private func loadConfig() {
         guard configRequest == nil else { return }
         configRequest = Task {
-            do {
-                config = try await api.config(appID: appID)
-                (clientRefusal, configLoadedAt) = (nil, now())
-            } catch APIError.unsupported(let reason) {
-                clientRefusal = reason
-                log(.error, "chat is disabled for this client by the server, reason: \(Optional(reason).loggedCode)")
-            } catch {
-                log(.error, "organization config not loaded: \(error.logged)")
-            }
+            var connected: Bool
+            repeat {
+                connected = status == .open
+                do {
+                    config = try await api.config(appID: appID)
+                    (clientRefusal, configLoadedAt) = (nil, now())
+                } catch APIError.unsupported(let reason) {
+                    clientRefusal = reason
+                    log(.error, "chat is disabled for this client by the server, reason: \(Optional(reason).loggedCode)")
+                } catch {
+                    log(.error, "organization config not loaded: \(error.logged)")
+                }
+                // Hung without network and failed after the connection had returned: nobody else would ask again.
+            } while config == nil && clientRefusal == nil && !connected && status == .open
             configRequest = nil
             changed()
         }

@@ -275,7 +275,7 @@ final class MessageView: UIView {
     }
 
     private func quote(_ reply: ChatMessage.Reply, _ ink: UIColor) -> UIView {
-        let author = reply.senderID == screen.ownUserID ? strings("reply.you") : (reply.senderName ?? strings("reply.unknown"))
+        let author = screen.name(of: reply)
         let snippet = reply.isDeleted ? strings("sdk.deleted") : (reply.text.map(Markdown.plain) ?? (reply.mediaType == nil ? strings("reply.message") : strings("reply.attachment")))
         let bar = UIView()
         bar.backgroundColor = ink.withAlphaComponent(0.5)

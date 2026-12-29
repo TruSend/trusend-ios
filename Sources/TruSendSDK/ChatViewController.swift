@@ -63,7 +63,7 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate {
     private var reloadAgain = false
 
     // Feed
-    private var rows = ChatRows(feed: ChatFeed())
+    private(set) var rows = ChatRows(feed: ChatFeed())
     private var contents: [ChatRow: RowContent] = [:]
     private var dataSource: UICollectionViewDiffableDataSource<Int, ChatRow>!
     private var collection: UICollectionView!
@@ -432,6 +432,8 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate {
             ]
         }
         setUpSheet()
+        // The conversation to choose takes it over: a copy left behind would come back after it is sent.
+        if destination == nil, composer.text.isEmpty, let typed = core.drafts.removeValue(forKey: .first) { composer.text = typed }
         Task {
             consentAsked = await core.consentDecided
             refreshChrome()
@@ -450,7 +452,8 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate {
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
-        if let destination, visitorEpoch == core.visitorEpoch { core.drafts[destination] = composer.text }
+        // Conversation not known yet: the text waits for it as the first one's, an empty field does not erase it.
+        if visitorEpoch == core.visitorEpoch, destination != nil || !composer.text.isEmpty { core.drafts[destination ?? .first] = composer.text }
         stopTyping()
         core.listen(self, #selector(reload), on: false)
         core.listen(self, #selector(ephemeralArrived), to: Core.ephemeral, on: false)
@@ -531,7 +534,7 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate {
                     }
                 }
                 // The first message created the chat: the screen moves to the real `chatId` in one step.
-                if chatID == nil, let adopted = fresh.outbox.first(where: { $0.destination == destination })?.chatID {
+                if chatID == nil, let destination, let adopted = await engine.knownChat(destination) {
                     (chatID, startedHere) = (adopted, true)
                 }
                 if let chatID, fresh.isSynced, !opened {
@@ -639,12 +642,13 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate {
         }
         if !unreadCaptured, !fresh.events.isEmpty {
             unreadCaptured = true
-            unreadAfter = fresh.unread > 0 ? fresh.readPts : nil
+            // Everything in a conversation started here came before the visitor's eyes.
+            unreadAfter = fresh.unread > 0 && !startedHere ? fresh.readPts : nil
         }
         // The final AI message replaces the live reply.
         if let live, let last = feed.messages.last(where: { $0.senderID == live.senderID }), last.id > liveBaseline { (self.live, liveShown) = (nil, nil) }
         // A new incoming one is above everything seen: a history page does not get here.
-        let arrived = feed.messages.filter { $0.pts > lastKnownPts && !$0.isOwn }
+        let arrived = feed.arrived(after: lastKnownPts, opener: opener?.text)
         if didInitialScroll, !arrived.isEmpty {
             if !stickToBottom { newBelow += arrived.count }
             if soundOn { AudioServicesPlaySystemSound(1003) }
@@ -1312,6 +1316,13 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate {
         return message.senderName.isEmpty ? strings("agent.name.default") : message.senderName
     }
 
+    /// The author of a quote is named as in the feed: the server has a name of its own for the AI. Its name is for a
+    /// message the feed does not hold.
+    func name(of reply: ChatMessage.Reply) -> String {
+        if reply.senderID == ownUserID { return strings("reply.you") }
+        return feed.messages.first { $0.id == reply.messageID }.map { name(of: $0) } ?? reply.senderName ?? strings("reply.unknown")
+    }
+
     private func display(_ message: ChatMessage) -> MessageDisplay {
         let group = rows.groups[message.id] ?? ChatRows.Group()
         var display = MessageDisplay(row: .message(message.id))
@@ -1514,7 +1525,7 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate {
             (subtitle, dot) = (replyTime.map { strings("home.replyTime", $0) } ?? (feed.teamIsAnswering ? strings("thread.waiting") : nil), DS.warning)
         // "We'll be back…" is about a closed organization: an agent who stepped away in working hours has no such
         // time.
-        case .away: (subtitle, dot) = ((config.availability == .away ? config.nextOpenAt.map(backAt) : nil) ?? strings("connection.offline"), DS.offline)
+        case .away: (subtitle, dot) = ((config.availability == .away ? config.nextOpenAt.map(strings.backAt) : nil) ?? strings("connection.offline"), DS.offline)
         }
         if !config.isLoaded { subtitle = nil }
         // A state change in the header ("Online" → "typing") cross-fades rather than blinks.
@@ -1604,18 +1615,6 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate {
             centered ? content.leadingAnchor.constraint(greaterThanOrEqualTo: box.leadingAnchor, constant: 16) : content.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -12),
         ])
         return box
-    }
-
-    private func backAt(_ date: Date) -> String {
-        guard date.timeIntervalSinceNow < 6 * 24 * 3600 else { return strings("presence.backAt.date", day(date)) }
-        let formatter = DateFormatter()
-        formatter.locale = strings.locale
-        if Calendar.current.isDateInToday(date) || Calendar.current.isDateInTomorrow(date) {
-            (formatter.dateStyle, formatter.doesRelativeDateFormatting) = (.medium, true)
-        } else {
-            formatter.setLocalizedDateFormatFromTemplate("EEEE")
-        }
-        return strings("presence.backAt.day", formatter.string(from: date).lowercased(with: strings.locale), time(date))
     }
 
     /// Translation glyph: `translate` is not on all systems since iOS 15, the fallback is a globe.

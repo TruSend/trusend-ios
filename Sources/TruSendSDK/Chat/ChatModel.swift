@@ -320,6 +320,12 @@ struct ChatFeed: Equatable {
             && a.ending == b.ending
     }
 
+    /// New messages from the other side. The server writes the trigger's message into the log before the first reply to
+    /// it: the visitor has already seen it.
+    func arrived(after pts: Int64, opener: String?) -> [ChatMessage] {
+        messages.filter { $0.pts > pts && !$0.isOwn && $0.text != opener }
+    }
+
     /// - Parameter events: chat log in ascending pts order.
     init(events: [UpdateEnvelope] = [], ownID: Int64? = nil) {
         var index: [Int64: Int] = [:]

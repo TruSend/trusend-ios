@@ -49,6 +49,7 @@ public enum TruSend {
         guard core?.appID != appId else { return }
         core?.shutdown()
         core = Core(appID: appId, options: options, log: log)
+        core?.hideNotifications = hideNotifications
     }
 
     /// The user signed in to your app. The closure returns a token issued by your backend; the SDK calls it
@@ -60,15 +61,7 @@ public enum TruSend {
 
     /// The user signed out. The next anonymous visitor will not see their conversations.
     public static func logout() {
-        guard let core = configured("logout") else { return }
-        core.logout()
-        #if canImport(UIKit)
-        // The previous person's delivered notifications do not stay in Notification Center for the next one.
-        UNUserNotificationCenter.current().getDeliveredNotifications { delivered in
-            let own = delivered.filter { isTruSendPush($0.request.content.userInfo) }.map(\.request.identifier)
-            UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: own)
-        }
-        #endif
+        configured("logout")?.logout()
     }
 
     /// The app screen the visitor is writing from. The agent sees it next to the message.
@@ -81,6 +74,16 @@ public enum TruSend {
     public static var onUnreadCountChange: (@MainActor @Sendable (Int) -> Void)?
 
     // MARK: Push
+
+    /// The previous person's delivered notifications do not stay in Notification Center for the next one.
+    static func hideNotifications() {
+        #if canImport(UIKit)
+        UNUserNotificationCenter.current().getDeliveredNotifications { delivered in
+            let own = delivered.filter { isTruSendPush($0.request.content.userInfo) }.map(\.request.identifier)
+            UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: own)
+        }
+        #endif
+    }
 
     /// The device token from `application(_:didRegisterForRemoteNotificationsWithDeviceToken:)`. Your app asks
     /// for the notification permission. `nil` means there is no token anymore: this device stops receiving
