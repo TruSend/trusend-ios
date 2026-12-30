@@ -30,8 +30,8 @@ Until you add it, call the module only when `Platform.OS === 'ios'`.
    #import <React/RCTUtils.h>
    ```
 4. Copy `trusend.ts` into your JavaScript sources.
-5. Do the steps from [Before you start](../README.md#before-you-start): the App ID, the app's host
-   in **Allowed Domains** and the `Info.plist` usage descriptions.
+5. Do the steps from [Before you start](../README.md#before-you-start): the App ID, your app in
+   the **Mobile apps** list and the `Info.plist` usage descriptions.
 
 **Expo.** The SDK is native code, so Expo Go cannot run it. Use a development build
 (`npx expo prebuild`, then `npx expo run:ios`) and add the package and the two files to the

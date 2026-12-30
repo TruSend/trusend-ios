@@ -49,8 +49,8 @@ Until you add it, call `TruSend` only when `Platform.isIOS`.
    }
    ```
 4. Copy `trusend.dart` into `lib/`.
-5. Do the steps from [Before you start](../README.md#before-you-start): the App ID, the app's host
-   in **Allowed Domains** and the `Info.plist` usage descriptions.
+5. Do the steps from [Before you start](../README.md#before-you-start): the App ID, your app in
+   the **Mobile apps** list and the `Info.plist` usage descriptions.
 
 ## Use
 

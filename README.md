@@ -32,10 +32,8 @@ targets: [
 ## Before you start
 
 1. Take your **App ID** from the TruSend Portal: **Settings → Messenger Nerv → Install**.
-2. Allow your app on the same tab under **Allowed Domains**. An app is identified by a host
-   built from its bundle ID: `<bundle id>.apps.trusend.ai`, lowercased. For `com.acme.Shop` add
-   `com.acme.shop.apps.trusend.ai`. Characters other than letters, digits, dots and hyphens become
-   hyphens.
+2. Allow your app: on the same page choose **Mobile app** and add your bundle ID, for example
+   `com.acme.Shop`, under **Mobile apps**.
 3. Add usage descriptions to your `Info.plist`:
    - `NSCameraUsageDescription` — without it the attachment menu has no Camera item
    - `NSPhotoLibraryAddUsageDescription` — needed for "Save Image" in the image viewer
@@ -47,8 +45,8 @@ Two things that stop the chat from opening, both reported in the [log](#options-
 - **Plan.** The mobile SDK is part of the paid plans. On an organization without one the chat does
   not open and the log says `the server refused this client (PLAN)`.
 - **Another bundle ID.** A debug or test build with its own bundle ID (`com.acme.Shop.debug`) is a
-  different app with a different host. Add that host as well, or allow it in the Portal from the
-  list of refused hosts, where it appears after the first attempt.
+  different app. Add it the same way, or allow it under **Apps where the chat was refused**, where
+  it appears after the first attempt.
 
 ## Quick start
 
@@ -170,8 +168,9 @@ In the Swift 6 language mode declare the conformance as
 What you need:
 
 - The **Push Notifications** capability on your app target
-- An APNs key (`.p8`) with its Key ID and Team ID, uploaded in the TruSend Portal, **Settings →
-  Messenger Nerv → Install → Push on iOS (APNs)**, for your bundle ID. **Send test push** checks it
+- An APNs key (`.p8`) with its Key ID and Team ID, uploaded in the TruSend Portal: **Settings →
+  Messenger Nerv → Install → Mobile app**, then **Set up push** next to your app. **Send test push**
+  checks it
 
 Notifications that are not from TruSend are never touched by the SDK. No notification extension is
 required.
