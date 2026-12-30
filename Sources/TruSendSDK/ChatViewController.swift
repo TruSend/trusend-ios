@@ -59,6 +59,8 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate {
     var state = SyncEngine.ScreenState()
     private var shownConfig: OrgConfig?
     private var opened = false
+    /// Opened by the SDK over Home, not embedded by the app.
+    private var overHome = false
     private var reloading = false
     private var reloadAgain = false
 
@@ -429,8 +431,13 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate {
                         self?.loadTranscriptIfNeeded()
                     }
                 },
+                NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.markPlace(isOpen: true) }
+                },
             ]
         }
+        overHome = navigationController?.viewControllers.first is HomeScreen
+        markPlace(isOpen: true)
         setUpSheet()
         // The conversation to choose takes it over: a copy left behind would come back after it is sent.
         if destination == nil, composer.text.isEmpty, let typed = core.drafts.removeValue(forKey: .first) { composer.text = typed }
@@ -439,6 +446,12 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate {
             refreshChrome()
         }
         reload()
+    }
+
+    /// Closed or killed in the middle of a conversation, the SDK opens there next time; left for another screen, it opens
+    /// Home. A chat embedded by the app opens where the app puts it.
+    private func markPlace(isOpen: Bool) {
+        if overHome { core.inChat(isOpen) }
     }
 
     /// A chat presented by the SDK itself is closed with its own button; in an embedded one the app owns navigation.
@@ -452,6 +465,7 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate {
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
+        markPlace(isOpen: !isMovingFromParent)
         // Conversation not known yet: the text waits for it as the first one's, an empty field does not erase it.
         if visitorEpoch == core.visitorEpoch, destination != nil || !composer.text.isEmpty { core.drafts[destination ?? .first] = composer.text }
         stopTyping()

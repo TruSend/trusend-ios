@@ -36,6 +36,9 @@ For every type below the answers are the same:
 | Search History             | Search History        | Help Center searches and questions to the AI                                       | If the Help Center is enabled                                |
 | Diagnostics                | Other Diagnostic Data | OS version, app version and device model, sent along with a message                | Always                                                       |
 
+If you call `setShopifyCart`, TruSend reads the cart to answer questions about it: decide whether your
+use belongs to **Purchases → Purchase History**.
+
 Not collected by the SDK: location (photos are sent without their metadata, videos without the
 location), contacts, health, financial and payment information, browsing history, the advertising
 identifier, crash and performance data.

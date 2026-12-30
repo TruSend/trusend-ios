@@ -9,8 +9,9 @@ decision the same way. The files are in [Examples/Flutter](../Examples/Flutter):
 | `TruSendBridge.swift`  | `ios/Runner`, the Runner target |
 | `trusend.dart`         | `lib/`                        |
 
-This page covers iOS. The Android part will be added together with the Android SDK; until then
-call `TruSend` only when `Platform.isIOS`.
+This page covers iOS. On Android the same `trusend.dart` talks to a Kotlin class: its file and setup are
+in the [Android repository](https://github.com/TruSend/trusend-android/blob/main/docs/flutter.md).
+Until you add it, call `TruSend` only when `Platform.isIOS`.
 
 ## Setup
 
@@ -105,6 +106,15 @@ Push stays in native code, exactly as in [Push notifications](../README.md#push-
 `TruSend.handlePushReceived` and `TruSend.handlePushTap`. `FlutterAppDelegate` already implements
 the notification delegate methods for plugins, so override them and call `super` after the TruSend
 call.
+
+A tap on a notification may start the app before Dart runs, and then the SDK is not configured yet. Configure
+it at the start of `application(_:didFinishLaunchingWithOptions:)` as well, with the same App ID:
+
+```swift
+TruSend.configure(appId: "your-app-id")
+```
+
+The call from Dart then changes nothing: pass the language and the theme here, in `options`.
 
 If `firebase_messaging` or another push plugin is installed, keep it and add the TruSend calls
 next to its own. TruSend needs the APNs token, not an FCM registration token.

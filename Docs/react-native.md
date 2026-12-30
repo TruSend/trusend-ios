@@ -10,8 +10,9 @@ module is enough: it calls the SDK and passes a few events to JavaScript. The fi
 | `TruSendModule.m`      | your iOS app target      |
 | `trusend.ts`           | your JavaScript sources  |
 
-This page covers iOS. The Android part will be added together with the Android SDK; until then
-call the module only when `Platform.OS === 'ios'`.
+This page covers iOS. On Android the same `trusend.ts` talks to a Kotlin module: its file and setup are
+in the [Android repository](https://github.com/TruSend/trusend-android/blob/main/docs/react-native.md).
+Until you add it, call the module only when `Platform.OS === 'ios'`.
 
 ## Setup
 
@@ -98,6 +99,15 @@ Push stays in native code, exactly as in [Push notifications](../README.md#push-
 your `AppDelegate` passes the APNs device token to `TruSend.setPushToken` and the notification to
 `TruSend.handlePushReceived` and `TruSend.handlePushTap`. In `handlePushTap` pass
 `RCTPresentedViewController()` as the view controller.
+
+A tap on a notification may start the app before JavaScript runs, and then the SDK is not configured yet. Configure
+it at the start of `application(_:didFinishLaunchingWithOptions:)` as well, with the same App ID:
+
+```swift
+TruSend.configure(appId: "your-app-id")
+```
+
+The call from JavaScript then changes nothing: pass the language and the theme here, in `options`.
 
 If a push library owns those delegate methods (`@react-native-firebase/messaging`, Notifee,
 `expo-notifications`), keep it and add the TruSend calls next to its own. TruSend needs the APNs

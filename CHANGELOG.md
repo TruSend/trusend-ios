@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.6
+
+- A visitor who closed the chat in a conversation less than 30 minutes ago returns to it; after a
+  restart of the app, only with storage consent
+- A link whose text is an email address, such as `help@acme.com`, shows the real site when it leads
+  elsewhere
+- React Native and Flutter: a notification tapped while the app was not running opens the
+  conversation once the SDK is also configured in native code, see the updated pages
+- The documentation covers what the chat opens, attachments, proactive messages and how to report a
+  vulnerability
+
 ## 0.1.5
 
 - A web address without a host, such as `https:///example.com`, is no longer a link: a browser opens

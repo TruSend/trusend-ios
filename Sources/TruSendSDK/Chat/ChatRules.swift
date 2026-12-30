@@ -499,19 +499,20 @@ enum LinkLabel {
 
     /// The text of a link and the sites it names. One text is read once, however many links it is checked against.
     final class Named {
-        /// Invisible characters split a name without changing how it reads: the text is checked without them.
+        /// Invisible characters split a name without changing how it reads: the text is checked without them. The case
+        /// says nothing either.
         private let seen: NSString
         private(set) lazy var sites: Set<String> = {
             let names = (LinkLabel.site?.matches(in: seen as String, range: NSRange(location: 0, length: seen.length)) ?? [])
-                .map { $0.range(at: 1) }.filter { $0.location != NSNotFound }.map { seen.substring(with: $0).lowercased() }
+                .map { seen.substring(with: $0.range(at: 1)) }
             return Set((LinkLabel.addresses(in: seen).compactMap { $0.url?.host?.lowercased() } + Set(names).map(ascii)).map(bare))
         }()
 
         init(_ label: String) {
-            seen = String(String.UnicodeScalarView(label.unicodeScalars.filter { $0.properties.generalCategory != .format })) as NSString
+            seen = String(String.UnicodeScalarView(label.unicodeScalars.filter { $0.properties.generalCategory != .format })).lowercased() as NSString
         }
 
-        func contains(_ address: String) -> Bool { seen.range(of: address, options: .literal).location != NSNotFound }
+        func contains(_ address: String) -> Bool { seen.range(of: address.lowercased(), options: .literal).location != NSNotFound }
     }
 
     /// Creating one takes longer than reading a line with it.
@@ -532,12 +533,12 @@ enum LinkLabel {
     }
 
     /// Anything that reads as a site: without `https://` the detector passes over `.shop`, `.app`, `.bank` and others.
-    /// A false match only adds an address to a link. Mailboxes and paths are read whole, the names in them are no sites.
+    /// A false match only adds an address to a link. The path after it is read whole, the names in it are files and
+    /// pages. A mailbox names its site too.
     private static let site: NSRegularExpression? = {
         let letter = #"\p{L}\p{M}\p{N}_\-"#
         let name = #"[\#(letter)]++(?:\.[\#(letter)]++){0,8}\.\p{L}[\#(letter)]++"#
-        let mailbox = #"[\#(letter).%+]{1,64}@[\#(letter)]++(?:\.[\#(letter)]++){0,9}"#
-        return try? NSRegularExpression(pattern: #"(?<![\#(letter)])(?:\#(mailbox)|(\#(name))(?::\d{1,5})?(?:[/?#]\S*+)?)"#)
+        return try? NSRegularExpression(pattern: #"(?<![\#(letter)])(\#(name))(?::\d{1,5})?(?:[/?#]\S*+)?"#)
     }()
 
     /// A name as `URL.host` gives it: letters outside ASCII are encoded.

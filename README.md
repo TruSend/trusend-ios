@@ -22,7 +22,7 @@ Or in `Package.swift`:
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/TruSend/trusend-ios", from: "0.1.5"),
+    .package(url: "https://github.com/TruSend/trusend-ios", from: "0.1.6"),
 ],
 targets: [
     .target(name: "YourApp", dependencies: [.product(name: "TruSendSDK", package: "trusend-ios")]),
@@ -170,8 +170,8 @@ In the Swift 6 language mode declare the conformance as
 What you need:
 
 - The **Push Notifications** capability on your app target
-- An APNs key (`.p8`) with its Key ID and Team ID, connected to your TruSend organization for
-  your bundle ID
+- An APNs key (`.p8`) with its Key ID and Team ID, uploaded in the TruSend Portal, **Settings →
+  Messenger Nerv → Install → Push on iOS (APNs)**, for your bundle ID. **Send test push** checks it
 
 Notifications that are not from TruSend are never touched by the SDK. No notification extension is
 required.
@@ -215,6 +215,43 @@ keeps it in the Keychain: it is what lets the SDK stop the notifications again. 
 for every visitor and after the app is reinstalled, so it does not connect the person who signed
 out with the next one, and it is not tied to the device. It is kept whatever the storage consent,
 because notifications are a permission the person gives separately.
+
+## What opens
+
+`present` opens Home: the greeting, Help Center search, the latest conversations and conversation
+starters. The chat, the list of all conversations and the articles open from it. A visitor who closed
+it in a conversation less than 30 minutes ago returns to the chat; after a restart of the app, only
+with storage consent.
+
+The TruSend Portal decides whether the Help Center and the search are shown. An article written in
+HTML is shown without scripts, and its links go to `TruSend.onOpenURL` like any other.
+
+## Look and language
+
+Colors, the light or dark theme, the greeting and the working hours come from the TruSend Portal and
+change without a release of your app. The language follows the Portal too. To choose either in the
+app, pass `locale` or `theme` to `configure`, see [Options and logging](#options-and-logging).
+
+## Attachments
+
+Visitors send photos, videos and documents up to 50 MB. Location and other metadata are removed from
+photos, and the location from videos.
+
+## Proactive messages
+
+Triggers you set up in the TruSend Portal work in the app too, with storage consent only: without it
+the SDK does not even ask for them. The SDK draws nothing over your app, so a trigger is chosen when
+the visitor opens the chat, one per opening: a message in an empty conversation or a contact form.
+
+| In the Portal | In an app |
+| ------------- | --------- |
+| First visit, returning visit | the first launch of the app and the next ones |
+| Time on site | how long the app has been on screen since its launch |
+| Business hours | whether your team is available |
+| Conditions | device type, operating system (`iOS`), device language and region, number of visits, whether the visitor has written before or is signed in, day of the week |
+
+A trigger of another type, with another condition or another action, such as a banner, never fires in
+an app. With `TruSend.logLevel = .debug` the log lists the ones that were skipped and why.
 
 ## App context
 
@@ -295,7 +332,8 @@ shown.
 
 The anonymous visitor ID is stored in the Keychain, and only with consent. Also only with consent,
 `UserDefaults` keeps the choice of the message sound and of translation, the record of proactive
-messages shown, the fact that the visitor had a conversation, and which AI answers were rated. The
+messages shown, the fact that the visitor had a conversation, when it was last open, and which AI
+answers were rated. The
 consent decision itself is always kept. The installation ID is stored in the Keychain in any case, see
 [Push notifications](#push-notifications). The Keychain also holds a mark with no data about the
 visitor, which the SDK never erases: it tells a device that is still locked from an empty Keychain. What the SDK keeps is kept per `appId`, except the sound choice. This is declared
@@ -326,7 +364,13 @@ policy: [Docs/app-privacy.md](Docs/app-privacy.md).
 
 The package follows semantic versioning; until 1.0 a minor version may change the API. An update
 reaches your users only when you ship a new version of your app, so [CHANGELOG.md](CHANGELOG.md)
-marks the fixes worth taking soon.
+marks the fixes worth taking soon. Fixes come out in the newest version only.
+
+## Help
+
+Questions and problems: open an issue here or write to [support@trusend.ai](mailto:support@trusend.ai).
+Do not put App IDs, tokens or conversations of your customers into an issue. For a vulnerability see
+[SECURITY.md](SECURITY.md).
 
 ## License
 

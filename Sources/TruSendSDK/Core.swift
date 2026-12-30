@@ -96,6 +96,7 @@ final class Core {
         hadConversation = auth.preferences.string(for: Self.hadConversationKey) != nil
         translation = TranslationState(stored: auth.preferences.string(for: Self.translationKey))
         verdicts = AnswerVerdicts(stored: auth.preferences.string(for: Self.verdictsKey))
+        inChatAt = Self.date(auth.preferences.string(for: Self.inChatKey))
         triggers = TriggerEngine(appID: appID, api: api, auth: auth, log: log)
         triggers.onLoad = { [weak self] in self?.changed() }
         Self.purgeVisitorFiles()
@@ -391,6 +392,8 @@ final class Core {
             enqueue { [weak self] in await self?.persistVerdicts() }
         }
         verdicts = AnswerVerdicts() // ratings are a trace of the previous visitor; they stay on `identify`: keyed by chat
+        inChatAt = nil
+        auth.preferences.set(nil, for: Self.inChatKey)
         // What outlives the process goes in the same step, not when the queue gets to it: an app killed right after
         // logout must not come back as the previous person.
         auth.eraseStoredVisitor()
@@ -464,7 +467,31 @@ final class Core {
         await persistReconciliation()
         await persistTranslation()
         await persistVerdicts()
+        await persistInChat()
     }
+
+    // MARK: Return to the conversation
+
+    private static let inChatKey = "in-chat"
+    /// When the visitor was last seen in a conversation; `nil` after they left it for another screen. On disk only with
+    /// consent.
+    private var inChatAt: Date?
+
+    /// The chat was closed in the middle of a conversation not long ago: the visitor returns there and not to Home.
+    var returnsToChat: Bool { inChatAt.map { (0..<30 * 60).contains(now().timeIntervalSince($0)) } ?? false }
+
+    func inChat(_ isOpen: Bool) {
+        inChatAt = isOpen ? now() : nil
+        enqueue { [weak self] in await self?.persistInChat() }
+    }
+
+    private func persistInChat() async {
+        guard !unread else { return }
+        let consent = await auth.consent
+        auth.preferences.set(consent ? inChatAt.map { String($0.timeIntervalSince1970) } : nil, for: Self.inChatKey)
+    }
+
+    private static func date(_ stored: String?) -> Date? { stored.flatMap(TimeInterval.init).map(Date.init(timeIntervalSince1970:)) }
 
     // MARK: AI answer ratings
 
@@ -526,11 +553,13 @@ final class Core {
             hadConversation = hadConversation || auth.preferences.string(for: Self.hadConversationKey) != nil
             translation = TranslationState(stored: auth.preferences.string(for: Self.translationKey))
             verdicts = AnswerVerdicts(stored: auth.preferences.string(for: Self.verdictsKey))
+            inChatAt = inChatAt ?? Self.date(auth.preferences.string(for: Self.inChatKey))
         } else {
             // Consent was withdrawn before the unlock: the values are erased now.
             await persistReconciliation()
             await persistTranslation()
             await persistVerdicts()
+            await persistInChat()
         }
         triggers.readStored()
     }

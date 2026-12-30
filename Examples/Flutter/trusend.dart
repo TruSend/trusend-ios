@@ -1,6 +1,7 @@
 import 'package:flutter/services.dart';
 
-/// Dart side of the TruSend bridge. The native side is `TruSendBridge.swift`.
+/// Dart side of the TruSend bridge, the same on both platforms. The native side is `TruSendBridge.swift` on
+/// iOS and `TruSendBridge.kt` on Android.
 class TruSend {
   static const _channel = MethodChannel('trusend');
 

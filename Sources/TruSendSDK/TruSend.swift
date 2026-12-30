@@ -163,7 +163,8 @@ public enum TruSend {
     }
 
     /// Shows the chat over `viewController`. If the server refused this client, the chat does not open and the
-    /// reason goes to the log. Opens Home: a new conversation, the conversation list and the Help Center.
+    /// reason goes to the log. Opens Home: a new conversation, the conversation list and the Help Center. A visitor
+    /// who closed it in a conversation less than 30 minutes ago returns to the chat, with Home one step back.
     /// `makeChatViewController` goes straight to the chat.
     public static func present(from viewController: UIViewController) {
         guard let core = configured("present") else { return }
@@ -171,10 +172,21 @@ public enum TruSend {
             guard await core.chatAllowed() else {
                 return log(.error, "present: chat not opened, the server refused this client (\(core.clientRefusal.loggedCode))")
             }
-            let navigation = UINavigationController(rootViewController: HomeViewController(core))
-            navigation.modalPresentationStyle = .pageSheet
-            viewController.present(navigation, animated: true)
+            viewController.present(sheet(core, chat: core.returnsToChat ? ChatViewController(core) : nil), animated: true)
         }
+    }
+
+    /// Home, and over it the conversation if there is one to open: "back" leads to the conversation list and the Help
+    /// Center.
+    @MainActor static func sheet(_ core: Core, chat: ChatViewController?) -> UINavigationController {
+        let home = HomeViewController(core)
+        let navigation = UINavigationController(rootViewController: home)
+        if let chat {
+            home.loadViewIfNeeded()
+            navigation.viewControllers = [home, chat]
+        }
+        navigation.modalPresentationStyle = .pageSheet
+        return navigation
     }
 
     /// The visitor tapped a notification (`userNotificationCenter(_:didReceive:)`). A reply in a conversation
@@ -196,13 +208,7 @@ public enum TruSend {
                 if (navigation.topViewController as? ChatViewController)?.chatID != chatID { navigation.pushViewController(chat, animated: true) }
                 return
             }
-            // Home sits under the conversation: "back" leads to the conversation list and the Help Center.
-            let home = HomeViewController(core)
-            home.loadViewIfNeeded()
-            let navigation = UINavigationController()
-            navigation.viewControllers = [home, chat]
-            navigation.modalPresentationStyle = .pageSheet
-            top.present(navigation, animated: true)
+            top.present(sheet(core, chat: chat), animated: true)
         }
     }
     #endif
