@@ -76,13 +76,13 @@ Button("Contact support") {
 
 All calls are made from the main thread.
 
-When a known visitor already had a conversation, the SDK updates the unread counter without the chat:
-at launch (this needs storage consent), after `identify` and when the app returns to the foreground,
-at most once in 5 minutes. It loads the organization settings, gets a token (your `identify` closure
-is called), opens a short connection and registers the installation for push notifications. If the
+When a known visitor already had a conversation, the SDK updates the unread counter without the
+chat: at launch (this needs storage consent), after `identify` and when the app returns to the
+foreground, at most once in 5 minutes. It loads the organization settings, gets a token (your
+`identify` closure is called), opens a short connection and registers the installation. If the
 removal of a signed-out visitor's installation did not reach the server, it is sent again at launch,
-on return to the foreground and when the network appears. `setConsent`, and `setPushToken` with a new
-token for a registered installation, also send a request without waiting for the chat.
+on return to the foreground and when the network appears. `setConsent`, and `setPushToken` with a
+new token for a registered installation, also send a request without waiting for the chat.
 
 ## Signed-in users
 
@@ -210,11 +210,11 @@ Things to know:
   type this SDK version does not know is still recognised by `isTruSendPush`, and the SDK does
   nothing with it.
 
-To deliver notifications the SDK registers the app installation under a random identifier and
-keeps it in the Keychain: it is what lets the SDK stop the notifications again. A new one is made
-for every visitor and after the app is reinstalled, so it does not connect the person who signed
-out with the next one, and it is not tied to the device. It is kept whatever the storage consent,
-because notifications are a permission the person gives separately.
+Each time the SDK connects, it registers the app installation under a random identifier, also when
+your app does not use push notifications: a token you pass later then works without waiting for the
+chat. The identifier is kept in the Keychain whatever the storage consent: it is what lets the SDK
+stop the notifications again. A new one is made for every visitor and after the app is reinstalled,
+so it does not connect the person who signed out with the next one, and it is not tied to the device.
 
 ## What opens
 
@@ -323,12 +323,12 @@ Log records never contain tokens, message text or email addresses.
 
 ## Data the SDK handles
 
-The support conversation, an anonymous visitor ID or your user ID, the screen name from
-`setScreen`, the OS version, app version and device model sent along with a message, and, for push
-notifications, the APNs device token with a random installation ID. The SDK also sends what the
-visitor enters in forms (email, phone and other fields your organization asks for), Help Center
-searches and questions to the AI, article views and ratings, and events of the proactive messages
-shown.
+The support conversation, an anonymous visitor ID or your user ID, the screen name from `setScreen`,
+the OS version, app version and device model sent along with a message, and a random installation
+ID, sent with the bundle ID, app version and language each time the SDK connects. If you call
+`setPushToken`, the APNs device token goes with it. The SDK also sends what the visitor enters in
+forms (email, phone and other fields your organization asks for), Help Center searches and questions
+to the AI, article views and ratings, and events of the proactive messages shown.
 
 The anonymous visitor ID is stored in the Keychain, and only with consent. Also only with consent,
 `UserDefaults` keeps the choice of the message sound and of translation, the record of proactive

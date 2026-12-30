@@ -28,13 +28,13 @@ For every type below the answers are the same:
 | User Content               | Customer Support      | Messages, attached files, ratings of answers and articles                          | Always                                                       |
 | User Content               | Photos or Videos      | Photos and videos the visitor attaches                                             | Whenever a visitor attaches one                              |
 | Identifiers                | User ID               | An anonymous visitor ID, or the user ID from the token your backend issues         | Always                                                       |
-| Identifiers                | Device ID             | The APNs device token with a random installation ID                                | Only if you call `setPushToken`                              |
+| Identifiers                | Device ID             | A random installation ID; with `setPushToken`, the APNs device token as well       | Always; the token only if you call `setPushToken`            |
 | Contact Info               | Email Address         | The email a visitor enters in a chat form or asks a copy of the conversation to     | If your organization asks for an email or sends copies       |
 | Contact Info               | Phone Number          | The phone number a visitor enters in a chat form                                   | If one of your forms has a phone field                       |
 | Contact Info               | Name                  | The name a visitor enters in a chat form                                           | If one of your forms has a name field                        |
 | Usage Data                 | Product Interaction   | The screen name you pass to `setScreen`, article views, proactive messages shown   | If you call `setScreen`, use the Help Center or triggers     |
 | Search History             | Search History        | Help Center searches and questions to the AI                                       | If the Help Center is enabled                                |
-| Diagnostics                | Other Diagnostic Data | OS version, app version and device model, sent along with a message                | Always                                                       |
+| Diagnostics                | Other Diagnostic Data | OS version, app version and device model with a message; app version on connection | Always                                                       |
 
 If you call `setShopifyCart`, TruSend reads the cart to answer questions about it: decide whether your
 use belongs to **Purchases → Purchase History**.
@@ -67,9 +67,10 @@ notification permission: your app does.
 Your policy should tell users that support conversations in the app are handled by TruSend on your
 behalf. A paragraph you can adapt:
 
-> Customer support in this app is provided with TruSend (trusend.ai), which processes your messages and attachments on our behalf, together with an identifier of your
-> account or installation, the version of the app and of the operating system, your device model
-> and the screen you wrote from. Replies may be written by an AI agent. If you allow
+> Customer support in this app is provided with TruSend (trusend.ai), which processes your messages
+> and attachments on our behalf, together with your visitor or account identifier, a random
+> identifier of the app installation, the version of the app and of the operating system, your
+> device model and the screen you wrote from. Replies may be written by an AI agent. If you allow
 > notifications, a reply is announced by a push notification delivered by Apple; it shows the text
 > of the reply only if we have enabled that.
 
