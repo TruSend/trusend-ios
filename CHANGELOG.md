@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.5
+
+- A web address without a host, such as `https:///example.com`, is no longer a link: a browser opens
+  it as a site, but the check of the link text could not see where it leads
+- Empty lines in the name of a product no longer push the real address out of its tile; a long
+  source title is cut in the middle, so that the address stays visible
+
 ## 0.1.4
 
 - A long message made of addresses joined together no longer freezes the screen

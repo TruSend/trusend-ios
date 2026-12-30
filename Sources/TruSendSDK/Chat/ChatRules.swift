@@ -459,8 +459,9 @@ enum LinkLabel {
 
     static func turnsText(_ scalar: Unicode.Scalar) -> Bool { direction.contains(scalar) || isolates.contains(scalar) }
 
+    /// One paragraph without direction controls: empty lines would push the real address out of a label of a few lines.
     static func plain(_ label: String) -> String {
-        String(String.UnicodeScalarView(label.unicodeScalars.filter { !turnsText($0) }))
+        String(String.UnicodeScalarView(label.unicodeScalars.filter { !turnsText($0) })).split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
 
     /// The link text as it reads on screen: with what stands right against it on both sides, up to a space.
@@ -599,9 +600,15 @@ extension String {
 extension URL {
     /// A URL from a content block is store data: only http and https are accepted.
     static func web(_ string: String) -> URL? {
-        guard let url = URL(string: string), ["http", "https"].contains(url.scheme?.lowercased() ?? ""), url.host != nil else { return nil }
+        guard let url = URL(string: string), url.isWeb else { return nil }
         return url
     }
+
+    /// `https:///evil.com` has no host here, but the browser opens evil.com: such an address is not a link.
+    private var isWeb: Bool { ["http", "https"].contains(scheme?.lowercased() ?? "") && host?.isEmpty == false }
+
+    /// Where a link from the conversation may lead: web, mail and phone.
+    var isOutward: Bool { isWeb || ["mailto", "tel"].contains(scheme?.lowercased() ?? "") }
 }
 
 /// What stands in place of the feed while it has no rows. There is one indicator on screen: either this one or the

@@ -88,7 +88,7 @@ enum Markdown {
                 }
             }
             if intent.contains(.strikethrough) { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
-            if let url = run.link, ["http", "https", "mailto", "tel"].contains(url.scheme?.lowercased() ?? "") {
+            if let url = run.link, url.isOutward {
                 attributes[.link] = url
                 attributes[.foregroundColor] = link
                 attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue

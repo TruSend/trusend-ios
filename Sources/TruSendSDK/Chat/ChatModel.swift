@@ -98,12 +98,15 @@ struct Source: Equatable {
     let slug: String?
     let url: URL?
     let isProduct: Bool
+    /// The title ends with the real address (`LinkLabel`): a short button cuts its middle.
+    let showsAddress: Bool
 
     init?(_ block: JSON) {
         guard let title = block.string("title") else { return nil }
         slug = block.string("slug")
         url = block.string("url").flatMap(URL.web)
         self.title = LinkLabel.honest(title, url)
+        showsAddress = self.title != LinkLabel.plain(title)
         isProduct = block.string("kind") == "product"
     }
 }

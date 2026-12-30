@@ -215,7 +215,7 @@ final class Core {
     /// The address comes from the conversation, so it is untrusted: outward only web, mail and phone, and the app's
     /// handler gets nothing else either.
     func open(_ url: URL) {
-        guard ["http", "https", "mailto", "tel"].contains(url.scheme?.lowercased() ?? "") else { return }
+        guard url.isOutward else { return }
         Task {
             if let handler = TruSend.onOpenURL, await handler(url) { return }
             #if canImport(UIKit)

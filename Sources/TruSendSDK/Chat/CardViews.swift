@@ -499,6 +499,13 @@ final class ActionCardView: UIView {
         return Surface(nil, radius: DS.Radius.control).wrap(column, NSDirectionalEdgeInsets(top: 8, leading: 8, bottom: 8, trailing: 8))
     }
 
+    static func name(of product: ActionCard.Product) -> UILabel {
+        let title = UI.label(product.label, .subheadline, lines: 3, weight: .medium)
+        // The real address stands at the end: a long title loses its middle and not the address.
+        if product.label != product.title { title.lineBreakMode = .byTruncatingMiddle }
+        return title
+    }
+
     /// Product tile: 4:3 image shown whole on white, name, variant, price, button at the bottom.
     private func productTile(_ product: ActionCard.Product) -> UIView {
         let soldOut = product.available == false
@@ -526,9 +533,7 @@ final class ActionCardView: UIView {
             NSLayoutConstraint.activate([mark.topAnchor.constraint(equalTo: face.topAnchor, constant: 6), mark.leadingAnchor.constraint(equalTo: face.leadingAnchor, constant: 6)])
         }
         let name = product.label
-        let title = UI.label(name, .subheadline, lines: 3, weight: .medium)
-        // The real address stands at the end: a long title loses its middle and not the address.
-        if name != product.title { title.lineBreakMode = .byTruncatingMiddle }
+        let title = Self.name(of: product)
         var parts: [UIView] = [title]
         if let variant = product.variantTitle { parts.append(UI.label(variant, .caption1, color: DS.mutedInk, lines: 1)) }
         if let price = product.price { parts.append(UI.label(Self.money(price, product.currency, locale: strings.locale), .subheadline, lines: 1, weight: .medium)) }

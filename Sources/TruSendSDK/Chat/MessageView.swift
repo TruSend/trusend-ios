@@ -318,7 +318,7 @@ final class MessageView: UIView {
             guard let open else { continue }
             var configuration = UIButton.Configuration.filled()
             configuration.attributedTitle = AttributedString(source.title, attributes: AttributeContainer([.font: UI.font(.subheadline, .medium)]))
-            configuration.titleLineBreakMode = .byTruncatingTail
+            configuration.titleLineBreakMode = source.showsAddress ? .byTruncatingMiddle : .byTruncatingTail
             configuration.image = UIImage(systemName: source.isProduct ? "bag" : "doc.text", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .regular))
             configuration.imagePadding = 8
             (configuration.baseBackgroundColor, configuration.baseForegroundColor) = (DS.card, DS.ink)

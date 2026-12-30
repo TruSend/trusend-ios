@@ -28,8 +28,7 @@ struct Starter: Equatable {
         case "OPEN_ARTICLE": self.action = action.string("articleSlug").map(Action.article) ?? .chat
         case "OPEN_COLLECTION": self.action = action.string("collectionSlug").map(Action.collection) ?? .chat
         case "OPEN_URL":
-            let url = action.string("url").flatMap(URL.init)
-            self.action = url.flatMap { ["http", "https"].contains($0.scheme?.lowercased() ?? "") ? .link($0) : nil } ?? .chat
+            self.action = action.string("url").flatMap(URL.web).map(Action.link) ?? .chat
         default: return nil
         }
         // Only a link: any other starter goes to the composer as written.
