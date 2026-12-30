@@ -2,7 +2,7 @@ import Foundation
 
 enum SDKVersion {
     /// Format from native client spec, section 3: `ios-<semver>`, up to 64 characters.
-    static let current = "ios-0.1.3"
+    static let current = "ios-0.1.4"
 }
 
 /// REST refusal. HTTP codes are honest (native client spec, section 8): the client tells final from "retry later".

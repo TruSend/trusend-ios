@@ -525,7 +525,10 @@ final class ActionCardView: UIView {
             face.addSubview(mark)
             NSLayoutConstraint.activate([mark.topAnchor.constraint(equalTo: face.topAnchor, constant: 6), mark.leadingAnchor.constraint(equalTo: face.leadingAnchor, constant: 6)])
         }
-        let title = UI.label(product.title, .subheadline, lines: 3, weight: .medium)
+        let name = product.label
+        let title = UI.label(name, .subheadline, lines: 3, weight: .medium)
+        // The real address stands at the end: a long title loses its middle and not the address.
+        if name != product.title { title.lineBreakMode = .byTruncatingMiddle }
         var parts: [UIView] = [title]
         if let variant = product.variantTitle { parts.append(UI.label(variant, .caption1, color: DS.mutedInk, lines: 1)) }
         if let price = product.price { parts.append(UI.label(Self.money(price, product.currency, locale: strings.locale), .subheadline, lines: 1, weight: .medium)) }
@@ -554,7 +557,7 @@ final class ActionCardView: UIView {
                 add.configuration = look
             }
             add.isUserInteractionEnabled = button == .add
-            add.accessibilityLabel = "\(strings("chat.products.addToCart")): \(product.title)"
+            add.accessibilityLabel = "\(strings("chat.products.addToCart")): \(name)"
             action = add
         case .inCart:
             let mark = UI.icon("checkmark", color: .systemGreen)
@@ -571,12 +574,12 @@ final class ActionCardView: UIView {
                 row.centerYAnchor.constraint(equalTo: box.centerYAnchor), row.leadingAnchor.constraint(greaterThanOrEqualTo: box.leadingAnchor),
                 row.topAnchor.constraint(greaterThanOrEqualTo: box.topAnchor),
             ])
-            (box.isAccessibilityElement, box.accessibilityLabel) = (true, "\(strings("chat.products.inCart")): \(product.title)")
+            (box.isAccessibilityElement, box.accessibilityLabel) = (true, "\(strings("chat.products.inCart")): \(name)")
             action = box
         case .open:
             guard let url = product.url else { break }
             let open = UI.button(strings("chat.products.open"), filled: false, theme: screen.theme, icon: "arrow.up.right") { [unowned screen] in screen.open(url) }
-            open.accessibilityLabel = "\(strings("chat.products.open")): \(product.title)"
+            open.accessibilityLabel = "\(strings("chat.products.open")): \(name)"
             action = open
         case .none:
             break

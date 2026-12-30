@@ -22,7 +22,7 @@ Or in `Package.swift`:
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/TruSend/trusend-ios", from: "0.1.3"),
+    .package(url: "https://github.com/TruSend/trusend-ios", from: "0.1.4"),
 ],
 targets: [
     .target(name: "YourApp", dependencies: [.product(name: "TruSendSDK", package: "trusend-ios")]),

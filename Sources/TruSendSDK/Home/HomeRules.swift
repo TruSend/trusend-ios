@@ -32,7 +32,8 @@ struct Starter: Equatable {
             self.action = url.flatMap { ["http", "https"].contains($0.scheme?.lowercased() ?? "") ? .link($0) : nil } ?? .chat
         default: return nil
         }
-        self.text = text
+        // Only a link: any other starter goes to the composer as written.
+        if case .link(let url) = self.action { self.text = LinkLabel.honest(text, url) } else { self.text = text }
         pages = json["pages"] as? [String] ?? []
     }
 

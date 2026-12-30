@@ -496,20 +496,67 @@ enum LinkLabel {
         }
     }
 
+    /// The text of a link and the sites it names. One text is read once, however many links it is checked against.
+    final class Named {
+        /// Invisible characters split a name without changing how it reads: the text is checked without them.
+        private let seen: NSString
+        private(set) lazy var sites: Set<String> = {
+            let names = (LinkLabel.site?.matches(in: seen as String, range: NSRange(location: 0, length: seen.length)) ?? [])
+                .map { $0.range(at: 1) }.filter { $0.location != NSNotFound }.map { seen.substring(with: $0).lowercased() }
+            return Set((LinkLabel.addresses(in: seen).compactMap { $0.url?.host?.lowercased() } + Set(names).map(ascii)).map(bare))
+        }()
+
+        init(_ label: String) {
+            seen = String(String.UnicodeScalarView(label.unicodeScalars.filter { $0.properties.generalCategory != .format })) as NSString
+        }
+
+        func contains(_ address: String) -> Bool { seen.range(of: address, options: .literal).location != NSNotFound }
+    }
+
+    /// Creating one takes longer than reading a line with it.
+    private static let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
+    private static let longWord = try? NSRegularExpression(pattern: #"(?<!\S)\S{4097,}+"#)
+
+    /// Addresses in plain text. The detector may read one address of 30,000 characters for half a minute: a word longer
+    /// than any real address is passed over.
+    static func addresses(in text: NSString) -> [NSTextCheckingResult] {
+        let string = text as String
+        var (found, start): ([NSTextCheckingResult], Int) = ([], 0)
+        let long = longWord?.matches(in: string, range: NSRange(location: 0, length: text.length)).map(\.range) ?? []
+        for word in long + [NSRange(location: text.length, length: 0)] {
+            found += detector?.matches(in: string, range: NSRange(location: start, length: word.location - start)) ?? []
+            start = NSMaxRange(word)
+        }
+        return found
+    }
+
+    /// Anything that reads as a site: without `https://` the detector passes over `.shop`, `.app`, `.bank` and others.
+    /// A false match only adds an address to a link. Mailboxes and paths are read whole, the names in them are no sites.
+    private static let site: NSRegularExpression? = {
+        let letter = #"\p{L}\p{M}\p{N}_\-"#
+        let name = #"[\#(letter)]++(?:\.[\#(letter)]++){0,8}\.\p{L}[\#(letter)]++"#
+        let mailbox = #"[\#(letter).%+]{1,64}@[\#(letter)]++(?:\.[\#(letter)]++){0,9}"#
+        return try? NSRegularExpression(pattern: #"(?<![\#(letter)])(?:\#(mailbox)|(\#(name))(?::\d{1,5})?(?:[/?#]\S*+)?)"#)
+    }()
+
+    /// A name as `URL.host` gives it: letters outside ASCII are encoded.
+    private static func ascii(_ name: String) -> String {
+        guard !name.utf8.allSatisfy({ $0 < 0x80 }) else { return name }
+        let address = "https://" + name
+        return detector?.firstMatch(in: address, range: NSRange(location: 0, length: address.utf16.count))?.url?.host?.lowercased() ?? name
+    }
+
     /// ` (real.site)` when the text names another site, or the address hides its site behind a name before `@`;
     /// `nil` when the text is honest or names none. Several addresses: links that stand side by side read as one text.
     /// A phone or a mailbox behind the name of a site is shown whole, unless the text already has it.
     /// ponytail: a look-alike letter of another alphabet inside a name is not caught; compare scripts if it matters.
-    static func disguise(_ label: String, _ urls: [URL]) -> String? {
-        // Invisible characters split a name without changing how it reads: the text is checked without them.
-        let seen = String(String.UnicodeScalarView(label.unicodeScalars.filter { $0.properties.generalCategory != .format }))
+    static func disguise(_ label: Named, _ urls: [URL]) -> String? {
         let web = urls.filter { ["http", "https"].contains($0.scheme?.lowercased() ?? "") }
-        let real = web.compactMap(target) + urls.filter { !web.contains($0) }.compactMap(target).filter { !seen.contains($0.shown) }
-        guard !real.isEmpty, let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else { return nil }
-        let named = detector.matches(in: seen, range: NSRange(seen.startIndex..., in: seen)).compactMap { $0.url?.host?.lowercased() }.map(bare)
+        let real = web.compactMap(target) + urls.filter { !web.contains($0) }.compactMap(target).filter { !label.contains($0.shown) }
+        guard !real.isEmpty else { return nil }
         // A page of the same site under another subdomain is not a disguise.
         func same(_ one: String, _ other: String) -> Bool { one == other || one.hasSuffix("." + other) || other.hasSuffix("." + one) }
-        let foreign = named.contains { name in real.contains { $0.sites.isEmpty || $0.sites.contains { !same(name, $0) } } }
+        let foreign = label.sites.contains { name in real.contains { $0.sites.isEmpty || $0.sites.contains { !same(name, $0) } } }
         guard foreign || web.contains(where: { $0.user != nil }) else { return nil }
         var shown: [String] = []
         for address in real.map(\.shown) where !shown.contains(address) { shown.append(address) }
@@ -518,7 +565,7 @@ enum LinkLabel {
 
     static func honest(_ label: String, _ url: URL?) -> String {
         let label = plain(label)
-        return label + (url.flatMap { disguise(label, [$0]) } ?? "")
+        return label + (url.flatMap { disguise(Named(label), [$0]) } ?? "")
     }
 }
 

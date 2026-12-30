@@ -136,6 +136,7 @@ struct ActionCard: Equatable {
 
     struct Product: Equatable {
         let productRef: String
+        /// As in the store: this one goes to the app's cart.
         let title: String
         let imageURL: URL?
         let price: String?
@@ -144,6 +145,9 @@ struct ActionCard: Equatable {
         let variantID: String?
         let variantTitle: String?
         let url: URL?
+
+        /// The title on screen: it is the link to the product.
+        var label: String { LinkLabel.honest(title, url) }
     }
 
     struct Order: Equatable {
@@ -257,10 +261,11 @@ struct ActionCard: Equatable {
                     }
                 },
                 shipments: order.objects("shipments").map { shipment in
-                    Order.Shipment(
-                        status: shipment.string("status"), carrier: shipment.string("carrier"),
-                        trackingNumber: shipment.string("trackingNumber"),
-                        trackingURL: shipment.string("trackingUrl").flatMap(URL.web),
+                    let url = shipment.string("trackingUrl").flatMap(URL.web)
+                    // Either one names the tracking button.
+                    func label(_ key: String) -> String? { shipment.string(key).map { LinkLabel.honest($0, url) } }
+                    return Order.Shipment(
+                        status: shipment.string("status"), carrier: label("carrier"), trackingNumber: label("trackingNumber"), trackingURL: url,
                         estimatedDeliveryAt: shipment.string("estimatedDeliveryAt").flatMap(ChatConfig.date))
                 },
                 totalPrice: order.string("totalPrice"), currency: order.string("currency"))

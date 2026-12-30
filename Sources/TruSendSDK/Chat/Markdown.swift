@@ -50,9 +50,11 @@ enum Markdown {
             out.addAttribute(.paragraphStyle, value: style, range: range)
         }
         // Empty lines at the edges are left over from code fences and trailing line breaks.
-        while out.string.hasSuffix("\n") { out.deleteCharacters(in: NSRange(location: out.length - 1, length: 1)) }
-        while out.string.hasPrefix("\n") { out.deleteCharacters(in: NSRange(location: 0, length: 1)) }
-        return out
+        let string = out.string as NSString
+        var (first, end) = (0, string.length)
+        while end > 0, string.character(at: end - 1) == 10 { end -= 1 }
+        while first < end, string.character(at: first) == 10 { first += 1 }
+        return out.attributedSubstring(from: NSRange(location: first, length: end - first))
     }
 
     private static func listItem(_ marker: String, _ text: String, _ font: UIFont, _ color: UIColor, _ link: UIColor) -> NSMutableAttributedString {
@@ -126,23 +128,32 @@ enum Markdown {
                 groups.append((range, [url]))
             }
         }
+        // The word the last link stood in, read once for all the links in it: it may be as long as the message.
+        var word = NSRange(location: text.length, length: 0)
+        var named = LinkLabel.Named("")
         for group in groups.reversed() {
             // Checked alone, then with the plain text that touches it: a name may be finished outside the link.
-            var (seen, note) = (group.range, LinkLabel.disguise(text.attributedSubstring(from: group.range).string, group.urls))
+            var place = NSMaxRange(group.range)
+            var note = LinkLabel.disguise(LinkLabel.Named(text.mutableString.substring(with: group.range)), group.urls)
             if note == nil {
-                seen = LinkLabel.reach(of: group.range, in: text.string as NSString)
-                note = LinkLabel.disguise(text.attributedSubstring(from: seen).string, group.urls)
+                if group.range.location < word.location {
+                    word = LinkLabel.reach(of: group.range, in: text.mutableString)
+                    named = LinkLabel.Named(text.mutableString.substring(with: word))
+                }
+                place = NSMaxRange(word)
+                note = LinkLabel.disguise(named, group.urls)
             }
             guard let note else { continue }
             let attributes = text.attributes(at: NSMaxRange(group.range) - 1, effectiveRange: nil)
-            text.insert(NSAttributedString(string: note, attributes: attributes), at: NSMaxRange(seen))
+            text.insert(NSAttributedString(string: note, attributes: attributes), at: place)
+            // The next address of this word stands before this one, by its own link.
+            if NSLocationInRange(place, word) { word.length = place - word.location }
         }
     }
 
     /// A bare address is a link too: the bot and agents write them as is.
     private static func linkBareURLs(in text: NSMutableAttributedString, _ link: UIColor) {
-        guard let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else { return }
-        for match in detector.matches(in: text.string, range: NSRange(location: 0, length: text.length)) {
+        for match in LinkLabel.addresses(in: text.mutableString) {
             guard let url = match.url, text.attribute(.link, at: match.range.location, effectiveRange: nil) == nil else { continue }
             text.addAttributes(
                 [.link: url, .foregroundColor: link, .underlineStyle: NSUnderlineStyle.single.rawValue], range: match.range)

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.4
+
+- A long message made of addresses joined together no longer freezes the screen
+- A link whose text names a site in a zone such as `.shop`, `.app` or `.bank` without `https://`
+  shows the real site when it leads elsewhere; a text that only looks like a site, such as
+  `price.pdf`, may get the address too
+- The same check now covers the names of products, carriers, tracking numbers and Home starters; a
+  long product name is cut in the middle, so that the address stays visible
+
 ## 0.1.3
 
 - The chat no longer stays empty after the first message when another screen covered it while the
