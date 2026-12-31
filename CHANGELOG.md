@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.7
+
+- Errors of the SDK and of its server are reported to TruSend: what failed, the SDK and OS version and the
+  device model, with nothing about the visitor. The reports follow storage consent and are turned off in the
+  TruSend Portal. The App Store privacy answers stay the same
+
 ## 0.1.6
 
 - A visitor who closed the chat in a conversation less than 30 minutes ago returns to it; after a

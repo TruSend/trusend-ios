@@ -122,7 +122,7 @@ final class PushDevice {
             let reply = try await connection.request("sdk.device.register", JSONSerialization.data(withJSONObject: body))
             let fields = (try? JSONSerialization.jsonObject(with: reply)) as? [String: Any] ?? [:]
             // The server's free text does not go to the log.
-            guard fields["success"] as? Bool == true else { return log(.error, "push device not registered: refused") }
+            guard fields["success"] as? Bool == true else { return log.failure("push device not registered: refused") }
         } catch {
             return log(.info, "push device not registered: request failed")
         }

@@ -27,6 +27,11 @@ struct OutgoingMessage: Equatable, Sendable {
         /// Not sent while the server remembers `clientMessageId`: further retries only on a person's command.
         case expired
 
+        /// Caused by the visitor or the network, not by the SDK or its server.
+        var isExpected: Bool {
+            if case .refused(let code) = self { code == "SENSITIVE_DATA_DETECTED" } else { true }
+        }
+
         /// For the log.
         var logged: String {
             switch self {

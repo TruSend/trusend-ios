@@ -51,13 +51,14 @@ extension PublicAPI {
         let question = String(decoding: Array(query.utf16.prefix(HelpLimits.question)), as: UTF16.self)
         request.httpBody = try? JSONSerialization.data(withJSONObject: ["appId": appID, "query": question, "locale": locale])
         return AsyncThrowingStream { continuation in
-            let task = Task { [session, request] in
+            let task = Task { [self, request] in
                 do {
                     let (bytes, response) = try await session.bytes(for: request)
                     let status = (response as? HTTPURLResponse)?.statusCode ?? 0
                     guard status == 200 else {
                         var body = Data()
                         for try await byte in bytes.prefix(4096) { body.append(byte) }
+                        noteStatus(status, request, nil)
                         let refusal = ((try? JSONSerialization.jsonObject(with: body)) as? JSON).flatMap(AnswerFrame.init)
                         if case .error? = refusal { continuation.yield(refusal!) } else {
                             continuation.yield(.error(code: "http_\(status)", retryable: status == 429 || status >= 500))

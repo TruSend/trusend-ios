@@ -34,7 +34,7 @@ For every type below the answers are the same:
 | Contact Info               | Name                  | The name a visitor enters in a chat form                                           | If one of your forms has a name field                        |
 | Usage Data                 | Product Interaction   | The screen name you pass to `setScreen`, article views, proactive messages shown   | If you call `setScreen`, use the Help Center or triggers     |
 | Search History             | Search History        | Help Center searches and questions to the AI                                       | If the Help Center is enabled                                |
-| Diagnostics                | Other Diagnostic Data | OS version, app version and device model with a message; app version on connection | Always                                                       |
+| Diagnostics                | Other Diagnostic Data | OS version, app version and device model with a message; app version on connection; reports of SDK errors | Always                                 |
 
 If you call `setShopifyCart`, TruSend reads the cart to answer questions about it: decide whether your
 use belongs to **Purchases → Purchase History**.
@@ -42,6 +42,11 @@ use belongs to **Purchases → Purchase History**.
 Not collected by the SDK: location (photos are sent without their metadata, videos without the
 location), contacts, health, financial and payment information, browsing history, the advertising
 identifier, crash and performance data.
+
+A report of an SDK error says what failed, in which SDK and OS version and on which device model. It
+is not linked to the visitor; the type above is, because of what goes with a message. See
+[Data the SDK handles](../README.md#data-the-sdk-handles) for when reports are sent and how to turn
+them off.
 
 Apple lets you leave out data that meets all of its conditions for optional disclosure, for
 example data a person enters occasionally in a support form. Whether your use meets them is for

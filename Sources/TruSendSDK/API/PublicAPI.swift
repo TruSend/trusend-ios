@@ -2,7 +2,7 @@ import Foundation
 
 enum SDKVersion {
     /// Format from native client spec, section 3: `ios-<semver>`, up to 64 characters.
-    static let current = "ios-0.1.6"
+    static let current = "ios-0.1.7"
 }
 
 /// REST refusal. HTTP codes are honest (native client spec, section 8): the client tells final from "retry later".
@@ -47,6 +47,8 @@ struct PublicAPI: Sendable {
     /// `https://<app host>`: without it the organization's allowlist answers 403.
     let origin: String
     let session: URLSession
+    /// See `Log.report`.
+    var report: @Sendable (String) -> Void = { _ in }
 
     /// SDK session: no app cookies or cache. `Set-Cookie` from responses is discarded (native client spec, section 3).
     static func makeSession() -> URLSession {
@@ -187,6 +189,7 @@ struct PublicAPI: Sendable {
         guard let http = response as? HTTPURLResponse else { throw APIError.unavailable("not HTTP") }
         // The edge's 429 comes without a body, so the body is optional.
         let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+        noteStatus(http.statusCode, request, json["reason"] as? String)
         switch http.statusCode {
         case 200:
             return json
@@ -198,6 +201,13 @@ struct PublicAPI: Sendable {
         default:
             throw APIError.unavailable("HTTP \(http.statusCode)")
         }
+    }
+
+    /// Reports a server that failed or did not understand the SDK. Sign-in, access, an absent article and the rate limit
+    /// are ordinary answers. The path carries no ids; the query may, so it is left out.
+    func noteStatus(_ status: Int, _ request: URLRequest, _ reason: String?) {
+        guard status >= 400, ![401, 403, 404, 429].contains(status) else { return }
+        report("HTTP \(status) \(request.url?.path ?? ""), \(reason.loggedCode)")
     }
 }
 
@@ -219,6 +229,8 @@ struct OrgConfig: Equatable, Sendable {
     /// `ANONYMOUS` or `AUTHENTICATED`. A string: an unknown value does not break parsing.
     let authMode: String
     let consent: Consent
+    /// The organization's switch for error reports, shared with the web widget. A missing field means on.
+    let errorReportingEnabled: Bool
     /// The whole `config` object. Sorted keys: the same settings loaded again compare equal.
     let json: Data
 
@@ -229,6 +241,14 @@ struct OrgConfig: Equatable, Sendable {
         self.consent = Consent(
             enabled: consent?["enabled"] as? Bool ?? false,
             privacyPolicyURL: consent?["privacyPolicyUrl"] as? String ?? "", text: consent?["text"] as? String ?? "")
+        errorReportingEnabled = (config["general"] as? [String: Any])?["errorReportingEnabled"] as? Bool ?? true
         self.json = json
+    }
+
+    /// Whether error reports may be sent. `nil`: the visitor has not answered the consent banner yet.
+    /// - Parameter answer: the storage consent; `nil` until the visitor or the app has decided.
+    func allowsReports(consent answer: Bool?) -> Bool? {
+        guard errorReportingEnabled else { return false }
+        return answer ?? (consent.enabled ? nil : true)
     }
 }

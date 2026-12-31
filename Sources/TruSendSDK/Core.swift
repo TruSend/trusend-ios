@@ -14,6 +14,8 @@ final class Core {
     let engine: SyncEngine
     let triggers: TriggerEngine
     private let log: Log
+    /// This organization's: after another `configure` the log has the next one's.
+    private let reports: ErrorReports?
     let api: PublicAPI
     let auth: Authenticator
     let device: PushDevice
@@ -69,7 +71,8 @@ final class Core {
             return nil
         }
         let session = PublicAPI.makeSession()
-        let api = PublicAPI(baseURL: PublicAPI.production, origin: origin, session: session)
+        log.reports = ErrorReports(appID: appID, session: session)
+        let api = PublicAPI(baseURL: PublicAPI.production, origin: origin, session: session, report: { log.report($0) })
         let gateway = Core.gateway
         self.init(
             appID: appID, options: options, log: log, api: api, auth: Authenticator(appID: appID, api: api, secrets: KeychainStore(appID: appID), preferences: DefaultsStore(appID: appID)),
@@ -84,9 +87,10 @@ final class Core {
         makeTransport: @escaping @Sendable () -> any WebSocketTransport
     ) {
         let supervisor = ConnectionSupervisor(token: { try await auth.token(fresh: $0) }, makeTransport: makeTransport)
-        let engine = SyncEngine()
+        let engine = SyncEngine(report: { log.report($0) })
         let (queue, commands) = AsyncStream.makeStream(of: (@Sendable () async -> Void).self)
         (self.appID, self.options, self.log, self.api, self.auth) = (appID, options, log, api, auth)
+        reports = log.reports
         (self.supervisor, self.engine, self.commands) = (supervisor, engine, commands)
         (self.makeTransport, self.now, self.reconcileTimeout) = (makeTransport, now, reconcileTimeout)
         device = PushDevice(
@@ -422,6 +426,8 @@ final class Core {
 
     func setConsent(_ granted: Bool, source: ConsentSource = .hostAPI) {
         let date = now()
+        consentAnswer = granted
+        if !granted { reports?.allow(false) }
         enqueue { [weak self, auth] in
             let before = await auth.consent
             await auth.setConsent(granted)
@@ -433,6 +439,8 @@ final class Core {
         log(.info, "setConsent: \(granted)")
     }
 
+    /// The answer of this launch, before the command queue has stored it: a withdrawal stops error reports at once.
+    private var consentAnswer: Bool?
     private(set) var consentRecord: Task<Void, Never>?
 
     /// Outside the command queue: on a hung network neither sending nor `logout` waits for the record. Each record
@@ -460,6 +468,7 @@ final class Core {
     /// requested right away while the chat is open.
     private func consentChanged(_ granted: Bool) async {
         await readStored()
+        await allowReports()
         if !granted { UserDefaults.standard.removeObject(forKey: Self.soundKey) }
         triggers.consentChanged()
         if visibleChats > 0 { triggers.load() }
@@ -562,6 +571,7 @@ final class Core {
             await persistInChat()
         }
         triggers.readStored()
+        await allowReports()
     }
 
     /// The connection lives only while the chat is on screen and the app is not in the background.
@@ -597,7 +607,11 @@ final class Core {
             // Settings that did not arrive without network are requested again along with the connection: otherwise
             // the screen would stay without color, status and Help Center until the next opening.
             if new == .open, config == nil { loadConfig() }
-            if case .refused(let refusal) = new { log(.error, "sign-in refused: \(refusal)") } else { log(.info, "connection: \(new)") }
+            switch new {
+            case .refused(.unavailable): log.failure("sign-in refused: unavailable")
+            case .refused(let refusal): log(.error, "sign-in refused: \(refusal)")
+            default: log(.info, "connection: \(new)")
+            }
             changed()
         }
     }
@@ -630,7 +644,10 @@ final class Core {
             let failed = await engine.outbox.reduce(into: [String: OutgoingMessage.Failure]()) { result, draft in
                 if case .failed(let why) = draft.state { result[draft.id] = why }
             }
-            for (id, why) in failed where !reportedFailures.contains(id) { log(.error, "message not sent: \(why.logged)") }
+            for (id, why) in failed where !reportedFailures.contains(id) {
+                let line = "message not sent: \(why.logged)"
+                if why.isExpected { log(.error, line) } else { log.failure(line) }
+            }
             reportedFailures = Set(failed.keys)
         }
         changed()
@@ -782,6 +799,7 @@ final class Core {
                 do {
                     config = try await api.config(appID: appID)
                     (clientRefusal, configLoadedAt) = (nil, now())
+                    await allowReports()
                 } catch APIError.unsupported(let reason) {
                     clientRefusal = reason
                     log(.error, "chat is disabled for this client by the server, reason: \(Optional(reason).loggedCode)")
@@ -793,6 +811,15 @@ final class Core {
             configRequest = nil
             changed()
         }
+    }
+
+    /// Error reports follow the organization's switch and the storage consent, as in the web widget.
+    private func allowReports() async {
+        // Before the first unlock the stored answer cannot be read, and a refusal would look like no answer.
+        let isLocked = auth.secrets.isLocked
+        let stored = await auth.consentDecided ? await auth.consent : nil
+        let answer = consentAnswer ?? stored
+        reports?.allow(isLocked && answer == nil ? nil : config?.allowsReports(consent: answer))
     }
 
     private func loadedConfig() async -> OrgConfig? {

@@ -134,13 +134,18 @@ actor SyncEngine {
     /// Shopify cart binding, section 14: the rule and requests are in `CartBinding.swift`.
     var cart = CartSync()
 
+    /// See `Log.report`.
+    private let report: @Sendable (String) -> Void
+
     /// - Parameter sleep: a pause for gap, acknowledgement and send retry timers. Replaced in tests.
     init(
         now: @escaping @Sendable () -> Date = { Date() },
-        sleep: @escaping @Sendable (TimeInterval) async -> Void = { try? await Task.sleep(nanoseconds: $0.nanoseconds) }
+        sleep: @escaping @Sendable (TimeInterval) async -> Void = { try? await Task.sleep(nanoseconds: $0.nanoseconds) },
+        report: @escaping @Sendable (String) -> Void = { _ in }
     ) {
         self.now = now
         self.sleep = sleep
+        self.report = report
         (changes, feed) = AsyncStream.makeStream(of: Change.self)
     }
 
@@ -199,7 +204,10 @@ actor SyncEngine {
             for try await data in updates {
                 guard generation == self.generation else { return }
                 // A corrupted envelope is dropped, the stream lives on (section 6).
-                guard let event = UpdateEnvelope(json: data) else { continue }
+                guard let event = UpdateEnvelope(json: data) else {
+                    report("updates: unreadable event")
+                    continue
+                }
                 if buffer != nil { buffer?.append(event) } else { apply(event) }
             }
         } catch {}
@@ -253,6 +261,8 @@ actor SyncEngine {
             loaded.forEach(requestStatuses)
             startPump()
         } catch {
+            // The routes behind `call` have reported theirs: the same failure is sent once.
+            if case SyncError.malformed(let route) = error { report("\(route): unreadable response") }
             // A connection drop closes everything itself; a refusal on a live connection is a reason to open a new
             // one.
             guard generation == self.generation else { return }
@@ -815,9 +825,11 @@ actor SyncEngine {
     /// `success: false` arrives as the `SyncError.refused` error with the server code.
     func request(_ route: String, _ body: Data) async throws -> Data {
         guard let channel else { throw SyncError.offline }
-        let data = try await channel.request(route, body)
-        _ = try Reply(route, data)
-        return data
+        return try await reporting(route) {
+            let data = try await channel.request(route, body)
+            _ = try Reply(route, data)
+            return data
+        }
     }
 
     /// A request without a response. Without a connection it is silently dropped: typing is not caught up.
@@ -842,9 +854,26 @@ actor SyncEngine {
 
     private func call(_ route: String, _ body: [String: Any], _ generation: Int) async throws -> Reply {
         guard let channel, generation == self.generation else { throw SyncError.offline }
-        let data = try await channel.request(route, JSONSerialization.data(withJSONObject: body))
-        guard generation == self.generation else { throw SyncError.offline }
-        return try Reply(route, data)
+        return try await reporting(route) {
+            let data = try await channel.request(route, JSONSerialization.data(withJSONObject: body))
+            guard generation == self.generation else { throw SyncError.offline }
+            return try Reply(route, data)
+        }
+    }
+
+    /// Reports an answer the SDK cannot read and a request the gateway refused for good. A refusal in the answer itself
+    /// is left to whoever asked: most of them are ordinary.
+    private func reporting<Result>(_ route: String, _ request: () async throws -> Result) async throws -> Result {
+        do { return try await request() } catch {
+            switch error {
+            case SyncError.malformed:
+                report("\(route): unreadable response")
+            case RSocketError.remote(let remote) where remote.gateway?.retryable != true && remote.gateway?.code != "GATEWAY_AUTH_TOKEN_INVALID":
+                report("\(route): refused, \((remote.gateway?.code).loggedCode)")
+            default: break
+            }
+            throw error
+        }
     }
 
     private static func hull(_ a: ClosedRange<Int64>?, _ b: ClosedRange<Int64>) -> ClosedRange<Int64> {

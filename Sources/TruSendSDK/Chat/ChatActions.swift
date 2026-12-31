@@ -78,7 +78,10 @@ extension ChatViewController {
                 }
             }
             let (_, response) = try await Attachments.session.upload(for: request, fromFile: attachment.fileURL, delegate: progress)
-            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { throw SyncError.offline }
+            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                TruSend.log.report("attachment upload: HTTP \((response as? HTTPURLResponse)?.statusCode ?? 0)")
+                throw SyncError.offline
+            }
             guard isCurrent(id) else { return }
             var confirm: [String: Any] = ["mediaId": mediaID]
             if let tag = http.value(forHTTPHeaderField: "ETag") { confirm["s3ETag"] = tag.trimmingCharacters(in: CharacterSet(charactersIn: "\"")) }
@@ -89,6 +92,7 @@ extension ChatViewController {
             _ = try await core.call("media.upload.confirm", confirm)
             changeBatch(id) { ($0.items[index].mediaID, $0.items[index].progress) = (mediaID, 1) }
         } catch {
+            if case SyncError.malformed(let route) = error { TruSend.log.report("\(route): unreadable response") }
             changeBatch(id) { $0.items[index].failed = true }
         }
     }
@@ -326,13 +330,17 @@ extension ChatViewController {
         Task { [epoch = core.visitorEpoch] in
             var toCorrect: [String: String] = [:], unanswered = false
             // Ids and codes only in the log: the values are the visitor's contacts.
-            let refused = { (code: String?) in TruSend.log(.error, "trigger form \(opener.triggerID): not saved to the contact (\(code.loggedCode))") }
+            let refused = { (code: String?) in
+                let line = "trigger form \(opener.triggerID): not saved to the contact (\(code.loggedCode))"
+                // The visitor has something to correct: nothing is broken.
+                if toCorrect.isEmpty { TruSend.log.failure(line) } else { TruSend.log(.error, line) }
+            }
             if !answers.isEmpty {
                 do {
                     let chatID = try await core.engine.chatID(for: destination)
                     let reply = try await core.call("chat.trigger.collect.submit", ["chatId": chatID, "triggerId": opener.triggerID, "answers": answers])
-                    if reply.bool("accepted") != true { refused(reply.string("errorCode")) }
                     toCorrect = ProactiveOpener.corrections(reply, asked: answers)
+                    if reply.bool("accepted") != true { refused(reply.string("errorCode")) }
                 } catch SyncError.refused(_, let code) {
                     refused(code)
                 } catch SyncError.malformed {

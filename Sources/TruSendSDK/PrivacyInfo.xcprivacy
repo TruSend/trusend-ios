@@ -82,7 +82,7 @@
             </array>
         </dict>
         <dict>
-            <!-- OS and app version, device model: sent together with a message. -->
+            <!-- OS and app version, device model: sent together with a message. Reports of SDK errors carry the OS version and the model too. -->
             <key>NSPrivacyCollectedDataType</key>
             <string>NSPrivacyCollectedDataTypeOtherDiagnosticData</string>
             <key>NSPrivacyCollectedDataTypeLinked</key>

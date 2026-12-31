@@ -22,7 +22,7 @@ Or in `Package.swift`:
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/TruSend/trusend-ios", from: "0.1.6"),
+    .package(url: "https://github.com/TruSend/trusend-ios", from: "0.1.7"),
 ],
 targets: [
     .target(name: "YourApp", dependencies: [.product(name: "TruSendSDK", package: "trusend-ios")]),
@@ -341,6 +341,17 @@ in the bundled privacy manifest.
 Photos from the gallery and the camera, and JPEG, HEIC and TIFF photos picked in Files, are sent
 without their metadata (location, camera, date). Videos are sent without the location. Other files
 are sent as they are.
+
+When something fails inside the SDK or its server answers with an error, the SDK sends TruSend a
+short report: what failed (an internal name, an HTTP status or an error code), the SDK version, the
+OS version, the device model, your App ID and whether the app is a debug build. It names no visitor
+and no installation, carries nothing the visitor wrote, and neither the IP address nor a location is
+stored with it. A lost connection is not reported, crashes are not caught, and your app's own crash
+reporting is not touched. If consent is enabled for your organization, reports wait for the visitor's
+answer; after a refusal, by the visitor or by `setConsent(false)`, none are sent. The reports are kept
+by Sentry in the EU, one of the [subprocessors](https://trusend.ai/subprocessors) of TruSend. To turn
+them off, switch off **Send widget error reports** in the TruSend Portal: it covers the web widget and
+the apps.
 
 Images, files and Help Center articles are loaded without cookies and without a disk cache. A file the
 visitor opened or picked to send stays in the app's temporary folder until the visitor changes, the
